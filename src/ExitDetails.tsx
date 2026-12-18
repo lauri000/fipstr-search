@@ -1,5 +1,6 @@
 import {useState} from "react"
 
+import ResultRow, {Facts} from "./ResultRow"
 import type {ExitAdvert} from "./lib/exitAdvert"
 
 function packageSize(bytes: number) {
@@ -21,24 +22,41 @@ export default function ExitDetails({exit, npub}: {exit: ExitAdvert; npub: strin
     }
   }
 
-  return (
+  const terms = [
+    exit.uplinkMbit !== undefined ? `${exit.uplinkMbit} Mbit/s` : "",
+    exit.upPermille !== undefined ? `${exit.upPermille / 10}% uptime` : "",
+    exit.priceMsatPerGb !== undefined ? `${exit.priceMsatPerGb} msat/GB` : "",
+  ]
+  const copy = (
     <>
-      {exit.packages.map(({id, bytes, sat, days}) => (
-        <p className="result-card__about" key={id}>
-          {id} · {packageSize(bytes)} · {sat} sat · {days} {days === 1 ? "day" : "days"}
+      <button className="row-button" onClick={copyNpub} type="button">Copy npub</button>
+      {copyStatus && (
+        <p className={copyStatus === "copied" ? "status--success" : "status--error"} role="status">
+          {copyStatus === "copied" ? "Copied npub." : "Couldn’t copy. Select the npub and copy it manually."}
         </p>
-      ))}
-      <div className="result-card__footer">
-        <p className="status">
-          Advert expires <time dateTime={expiry.toISOString()}>{expiry.toLocaleString()}</time>
-        </p>
-        <button className="announce-button" onClick={copyNpub} type="button">Copy npub</button>
-      </div>
-      {copyStatus ? (
-        <p className={`status ${copyStatus === "copied" ? "status--success" : "status--error"}`} role="status">
-          {copyStatus === "copied" ? "Copied npub." : "Couldn’t copy. Select the npub above and copy it manually."}
-        </p>
-      ) : null}
+      )}
     </>
+  )
+  return (
+    <ResultRow label="Exit" name={exit.name} address={npub} action={copy}
+      source={["Self-advert", exit.access, exit.country ?? ""]}>
+      {exit.about && <p>{exit.about}</p>}
+      <Facts items={terms} />
+      {exit.packages.length > 0 && (
+        <ul className="exit-packages" aria-label="Packages">
+          {exit.packages.map(({id, bytes, sat, days}) => (
+            <li key={id}>
+              <strong>{id}</strong>
+              <span>{packageSize(bytes)}</span>
+              <span>{sat} sat</span>
+              <span>{days} {days === 1 ? "day" : "days"}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="expiry">
+        Advert expires <time dateTime={expiry.toISOString()}>{expiry.toLocaleString()}</time>
+      </p>
+    </ResultRow>
   )
 }

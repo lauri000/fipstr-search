@@ -14,8 +14,12 @@ const exit: ExitAdvert = {
   country: "FI",
   expiresAt: 1_800_010_800,
   uplinkMbit: 100,
+  upPermille: 0,
   priceMsatPerGb: 2000000,
-  packages: [{id: "week", bytes: 1_000_000_000, sat: 750, days: 7}],
+  packages: [
+    {id: "week", bytes: 1_000_000_000, sat: 750, days: 7},
+    {id: "trial", bytes: 250_000_000, sat: 40, days: 1},
+  ],
 }
 const result: DirectorySearchResult = {
   id: "exit-1", kind: "exits", npub, host: `${npub}.fips`, exit, title: exit.name, alias: exit.name, summary: exit.about,
@@ -82,7 +86,13 @@ describe("Exit discovery", () => {
     expect(card.getByText(exit.about)).toBeInTheDocument()
     expect(card.getByText("100 Mbit/s")).toBeInTheDocument()
     expect(card.getByText("2000000 msat/GB")).toBeInTheDocument()
-    expect(card.getByText("week · 1 GB · 750 sat · 7 days")).toBeInTheDocument()
+    expect(card.getByText("0% uptime")).toBeVisible()
+    expect(card.getByText("paid")).toBeVisible()
+    expect(card.getByText("FI")).toBeVisible()
+    const packages = within(card.getByRole("list", {name: "Packages"})).getAllByRole("listitem")
+    expect(packages.map((item) => Array.from(item.children, (field) => field.textContent))).toEqual([
+      ["week", "1 GB", "750 sat", "7 days"], ["trial", "250 MB", "40 sat", "1 day"],
+    ])
     expect(card.getByRole("time")).toHaveAttribute("datetime", new Date(exit.expiresAt * 1000).toISOString())
     expect(card.queryByRole("link")).not.toBeInTheDocument()
     expect(card.getAllByRole("button")).toHaveLength(1)

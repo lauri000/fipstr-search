@@ -1,7 +1,8 @@
-import {fireEvent, render, screen, within} from "@testing-library/react"
+import {act, fireEvent, render, screen, within} from "@testing-library/react"
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 
 import App from "./App"
+import {DEFAULT_RELAYS} from "./lib/defaultRelays"
 import type {AuthRuntime, AuthSnapshot, DirectoryRuntime, DirectorySearchResult, DirectorySnapshot, PublishSigner} from "./lib/types"
 
 const snapshot: DirectorySnapshot = {
@@ -103,7 +104,7 @@ describe("App", () => {
     expect(updateRelays).toHaveBeenCalledWith(["wss://relay.one/", "wss://relay.two/"], true)
   })
 
-  it("shows grouped results with score, viewer state, and an explicit http npub.fips link", async () => {
+  it("shows the announcer count, viewer state, and an explicit http npub.fips link", async () => {
     render(<App auth={makeAuth()} service={makeService()} />)
 
     fireEvent.change(await screen.findByRole("searchbox", {name: /search fips discovery announcements/i}), {
@@ -116,7 +117,7 @@ describe("App", () => {
       "href",
       "http://npub1alpharelaysample0000000000000000000000000000000000000000000.fips/",
     )
-    expect(screen.getByText("3 announced")).toBeInTheDocument()
+    expect(screen.getByText("3 announcers")).toBeInTheDocument()
     expect(screen.getByText("You announced this")).toBeInTheDocument()
     expect(screen.getByRole("button", {name: "Announce again"})).toBeInTheDocument()
   })
@@ -176,24 +177,119 @@ describe("App", () => {
   })
 
   it("prompts logged-out users to connect before announcing", async () => {
-    render(
-      <App
-        auth={makeAuth({
-          status: "anonymous",
-          pubkey: undefined,
-          npub: undefined,
-          method: undefined,
-        })}
-        service={makeService()}
-      />,
-    )
+    const auth = makeAuth({status: "anonymous", pubkey: undefined, npub: undefined, method: undefined})
+    const service = makeService()
+    render(<App auth={auth} service={service} />)
+    const row = within(screen.getByRole("article"))
+    fireEvent.click(row.getByRole("button", {name: "Connect to announce"}))
+    expect(row.getByRole("status")).toHaveTextContent(/select “nostr extension”/i)
+    expect(auth.connectWithExtension).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", {name: "Connect nostr extension"}))
+    expect(auth.connectWithExtension).toHaveBeenCalledOnce()
+    expect(service.reannounce).not.toHaveBeenCalled()
+  })
 
-    fireEvent.change(await screen.findByRole("searchbox", {name: /search fips discovery announcements/i}), {
-      target: {value: "alpha"},
-    })
-    fireEvent.click(screen.getByRole("button", {name: "Connect to announce"}))
+  it("uses a single ordered list and shows each service and mixed node fact once", () => {
+    const service = makeService()
+    const base = results[0]
+    const merged = {...base, id: "node", kind: "nodes" as const, alias: "Library", title: "Library", url: undefined,
+      overlayEndpoints: "UDP 172.20.0.10:2121 · UDP NAT",
+      badges: ["announcement", "self-advert", "udp", "nat", "stun"]}
+    service.search = () => [
+      {...base, url: undefined, services: "iris-chat:80", badges: ["announcement", "owner-signed announcement"]},
+      merged,
+      {...merged, id: "human", title: "Cafe", overlayEndpoints: "", badges: ["announcement"], announcementCount: 1},
+    ]
+    render(<App auth={makeAuth()} service={service} />)
+    const region = within(screen.getByRole("region", {name: "Search results"}))
+    const list = region.getByRole("list")
+    expect(list.tagName).toBe("OL")
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3)
+    const rows = within(list).getAllByRole("article")
+    expect(rows.map((row) => within(row).getByRole("heading", {level: 2}).textContent)).toEqual(["Alpha Relay", "Library", "Cafe"])
+    expect(rows[0]).toHaveTextContent("Owner signed")
+    expect(rows[0].textContent?.match(/iris-chat:80/g)).toHaveLength(1)
+    expect(rows[0]).not.toHaveTextContent("Services:")
+    expect(rows[1]).toHaveTextContent("Self-advert")
+    expect(rows[1]).toHaveTextContent("3 announcers")
+    expect(rows[1].textContent?.match(/172\.20\.0\.10:2121/g)).toHaveLength(1)
+    expect(rows[1]).toHaveTextContent("UDP NAT")
+    expect(rows[1]).toHaveTextContent("STUN")
+    expect(within(rows[1]).getByRole("button", {name: "Announce again"})).toBeEnabled()
+    expect(rows[2]).toHaveTextContent("1 announcer")
+    expect(rows[2]).not.toHaveTextContent("Self-advert")
+    expect(region.queryByRole("link")).not.toBeInTheDocument()
+  })
 
-    expect(screen.getByText("Connect your browser extension before re-announcing a node.")).toBeInTheDocument()
+  it("describes the complete publication scope before signing and keeps pending and error feedback on that row", async () => {
+    const service = makeService()
+    const scope = "http:80, ssh:22"
+    service.search = () => [{...results[0], announcedByViewer: false, announcementServices: scope}, {
+      ...results[0], id: "other", title: "Other", announcementCount: 1,
+    }]
+    let reject!: (reason: Error) => void
+    service.reannounce = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail }))
+    render(<App auth={makeAuth()} service={service} />)
+    const [first, second] = screen.getAllByRole("article")
+    const row = within(first)
+    const button = row.getByRole("button", {name: "Re-announce"})
+    const description = document.getElementById(button.getAttribute("aria-describedby")!)!
+    expect(description).toHaveTextContent(scope)
+    expect(description.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(button)
+    expect(row.getByRole("button", {name: "Publishing..."})).toBeDisabled()
+    expect(within(second).getByRole("button", {name: "Announce again"})).toBeDisabled()
+    expect(service.reannounce).toHaveBeenCalledWith("alpha-http", expect.objectContaining({method: "nip07"}))
+    await act(async () => reject(new Error("Signer declined")))
+    expect(row.getByRole("status")).toHaveTextContent("Signer declined")
+    expect(within(second).queryByRole("status")).not.toBeInTheDocument()
+    expect(button).toBeEnabled()
+  })
+
+  it("distinguishes two legacy services with a shared host and the same publication scope", () => {
+    const service = makeService()
+    const base = {...results[0], url: undefined, announcementServices: "ssh:22, iris-chat:80"}
+    service.search = () => ["ssh:22", "iris-chat:80"].map((services) => ({...base, services, id: services}))
+    render(<App auth={makeAuth()} service={service} />)
+    const [ssh, chat] = screen.getAllByRole("article").map((row) => within(row))
+    expect(ssh.getByText("ssh:22")).toBeVisible()
+    expect(chat.getByText("iris-chat:80")).toBeVisible()
+    expect(ssh.getByRole("button")).toHaveAccessibleDescription("Re-announces this service and iris-chat:80")
+    expect(chat.getByRole("button")).toHaveAccessibleDescription("Re-announces this service and ssh:22")
+    expect(screen.queryByRole("link")).not.toBeInTheDocument()
+  })
+
+  it("separates live subscriptions from saved discovery counters and keeps the warning with the option", async () => {
+    const service = makeService()
+    const state = {...snapshot, expanded: true, progress: {live: 7, candidates: 54, checked: 13, responsive: 6, active: 3}}
+    service.getSnapshot = () => state
+    service.updateRelays = vi.fn().mockRejectedValue(new Error("Invalid relay"))
+    render(<App auth={makeAuth()} service={service} />)
+    fireEvent.click(screen.getByRole("button", {name: "Open settings"}))
+    expect(screen.getByText("Relay list")).toBeVisible()
+    const option = screen.getByRole("checkbox")
+    expect(option).toBeChecked()
+    expect(option).toHaveAccessibleDescription(/IP address/)
+    expect(screen.getByText("Live subscriptions · 7")).toBeVisible()
+    expect(screen.getByText("54 candidates · 13 checked · 6 responded")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", {name: "Reset defaults"}))
+    expect(option).not.toBeChecked()
+    expect(screen.getByRole("textbox", {name: "Relay list"})).toHaveValue(DEFAULT_RELAYS.join("\n"))
+    fireEvent.click(screen.getByRole("button", {name: "Save relays"}))
+    expect(await screen.findByRole("status")).toHaveTextContent("Invalid relay")
+  })
+
+  it("shows a read-only relay override and no discovery controls in isolated mode", () => {
+    const service = makeService()
+    const state = {...snapshot, isolated: true, relays: ["ws://127.0.0.1:7777"], error: "No connection"}
+    service.getSnapshot = () => state
+    render(<App auth={makeAuth()} service={service} />)
+    fireEvent.click(screen.getByRole("button", {name: "Open settings"}))
+    expect(screen.getByRole("textbox")).toHaveAttribute("readonly")
+    expect(screen.getByRole("textbox")).toHaveValue(state.relays[0])
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", {name: "Save relays"})).not.toBeInTheDocument()
+    expect(screen.getByText("No connection")).toBeVisible()
   })
 
   it("keeps the result region visible while syncing and when the directory is empty", () => {
@@ -253,7 +349,7 @@ describe("App", () => {
     expect(input).toHaveValue("")
     expect(screen.getByText("2 results")).toBeInTheDocument()
     expect(within(list).getAllByRole("heading").map((heading) => heading.textContent))
-      .toEqual(["Alpha Relay", overlayResult.title])
+      .toEqual(["Alpha Relay", overlayResult.host])
 
     fireEvent.click(services)
     expect(all).toHaveAttribute("aria-pressed", "false")
@@ -267,8 +363,12 @@ describe("App", () => {
     expect(list).toHaveTextContent(overlayResult.host)
     expect(screen.getByText("1 result")).toBeInTheDocument()
     expect(screen.queryByRole("link")).not.toBeInTheDocument()
-    expect(screen.getByText("udp")).toBeInTheDocument()
-    expect(screen.getByText("nat")).toBeInTheDocument()
+    expect(list).toHaveTextContent("UDP 203.0.113.45:2121")
+    expect(list).toHaveTextContent("UDP NAT")
+    expect(list).toHaveTextContent("STUN")
+    expect(list.textContent?.split(overlayResult.npub)).toHaveLength(2)
+    expect(list.textContent?.match(/NAT/gi)).toHaveLength(1)
+    expect(list.textContent?.match(/TOR/g)).toHaveLength(1)
     expect(within(list).queryByRole("button")).not.toBeInTheDocument()
 
     fireEvent.change(input, {target: {value: ""}})

@@ -13,6 +13,7 @@ import {
 
 import ExitDetails from "./ExitDetails"
 import {groupSiteResults, PostSources, shortNpub, SiteCard} from "./OriginalPost"
+import ResultRow, {Facts} from "./ResultRow"
 import {authService} from "./lib/authService"
 import {DEFAULT_RELAYS} from "./lib/defaultRelays"
 import {directoryService} from "./lib/directoryService"
@@ -25,6 +26,7 @@ type AppProps = {
 }
 
 type FlashMessage = {
+  target?: string
   tone: "error" | "success"
   text: string
 }
@@ -33,98 +35,119 @@ const SEARCH_PARAM = "q"
 const FILTERS = ["services", "exits", "nodes"] as const
 const KIND_LABELS: Record<ResultKind, string> = {services: "Service", exits: "Exit", nodes: "Node"}
 
-function snippet(text: string, maxLength = 180) {
-  if (text.length <= maxLength) {
-    return text
-  }
-
-  return `${text.slice(0, maxLength).trimEnd()}...`
-}
-
 type ResultListProps = {
   results: ReturnType<typeof groupSiteResults>
   watchPost: DirectoryRuntime["watchPost"]
   isolated: boolean
   authenticated: boolean
   publishingTarget: string | null
+  feedback: FlashMessage | null
   onReannounce: (result: DirectorySearchResult) => Promise<void>
   emptyText: string
 }
 
-const ResultList = memo(function ResultList({
-  results, authenticated, publishingTarget, onReannounce, emptyText, watchPost, isolated,
-}: ResultListProps) {
+type AnnouncementProps = Pick<ResultListProps, "authenticated" | "publishingTarget" | "onReannounce" | "feedback"> & {
+  result: DirectorySearchResult
+}
+
+function Announcement({result, authenticated, publishingTarget, onReannounce, feedback}: AnnouncementProps) {
+  const scopeId = useId()
+  const pending = publishingTarget === result.id
+  // A legacy service has no URL. Its primary fact identifies the matched
+  // endpoint. Name the other endpoints that the same event publishes.
+  const scope = result.announcementServices?.split(", ") ?? []
+  const others = result.kind === "services" && !result.url
+    ? scope.filter((service) => service !== result.services)
+    : scope
+  const label = !authenticated ? "Connect to announce" : result.announcedByViewer ? "Announce again" : "Re-announce"
+  return (
+    <>
+      {result.announcementServices && (
+        <p id={scopeId} className="announcement-scope">
+          {others.length > 0 && others.length < scope.length
+            ? `Re-announces this service and ${others.join(", ")}`
+            : `Original listing to re-announce · ${result.announcementServices}`}
+        </p>
+      )}
+      <button
+        type="button"
+        className="row-button"
+        aria-describedby={result.announcementServices ? scopeId : undefined}
+        disabled={publishingTarget !== null}
+        onClick={() => void onReannounce(result)}
+      >
+        {pending ? "Publishing..." : label}
+      </button>
+      {feedback?.target === result.id && (
+        <p role="status" className={`status--${feedback.tone}`}>{feedback.text}</p>
+      )}
+    </>
+  )
+}
+
+// The summary and the search badges repeat these fields. Keep transport names
+// consistent so an endpoint in both a human and an overlay advert appears once.
+function endpointFacts(result: DirectorySearchResult) {
+  const endpoints = [...result.transports.split(", "), ...result.overlayEndpoints.split(" · ")]
+    .map((item) => item.replace(/^\S+/, (name) => name.toUpperCase()))
+  const capabilities = result.badges.filter((badge) => ["udp", "tcp", "tor", "nat", "stun"].includes(badge))
+    .map((badge) => badge.toUpperCase())
+    .filter((name) => !endpoints.some((item) => item.startsWith(name + " ") || item.endsWith(" " + name)))
+
+  const scope = result.announcementServices?.split(", ") ?? []
+  if (result.kind === "nodes") {
+    const services = result.services.split(", ").filter((service) => !scope.includes(service))
+    return [...services, ...endpoints, ...capabilities]
+  }
+  if (!result.url) return [result.services, ...endpoints]
+  // The URL already includes the scheme, port and path. Keep a separate
+  // service label such as "Chat" in "Chat (wss):443/feed".
+  const marker = ` (${result.protocol}):`
+  const label = result.services.includes(marker) ? result.services.split(marker)[0] : ""
+  return [label !== result.title && !scope.includes(result.services) ? label : "", ...endpoints]
+}
+
+function DirectoryRow(props: AnnouncementProps & Pick<ResultListProps, "watchPost" | "isolated">) {
+  const {result, watchPost, isolated} = props
+  const {title, host, npub, announcementCount, badges, announcementServices} = result
+  const address = result.kind === "services" && result.url ? result.url : host
+  const generatedTitle = result.postSources?.length && title === `${result.protocol.toUpperCase()} service`
+  const name = title === npub || title === host || generatedTitle ? undefined : title
+  const source = [
+    announcementCount ? `${announcementCount} announcer${announcementCount === 1 ? "" : "s"}` : "",
+    badges.includes("owner-signed announcement") ? "Owner signed" : "",
+    badges.includes("self-advert") ? "Self-advert" : "",
+    result.announcedByViewer ? "You announced this" : "",
+  ]
+  const action = result.canReannounce && <Announcement {...props} />
+  return (
+    <ResultRow label={KIND_LABELS[result.kind]} source={source}
+      name={name} address={address}
+      action={!announcementServices && action}>
+      <Facts items={endpointFacts(result)} />
+      {announcementServices && action && <div className="result-bar">{action}</div>}
+      <PostSources sources={result.postSources} watchPost={watchPost} isolated={isolated} />
+    </ResultRow>
+  )
+}
+
+const ResultList = memo(function ResultList({results, emptyText, ...options}: ResultListProps) {
   return (
     <section className="results" aria-label="Search results">
-      {results.length > 0 ? (
-        results.map((result) => {
-          if ("urls" in result) {
-            return <SiteCard key={result.id} site={result} watchPost={watchPost} isolated={isolated} />
-          }
-          const announceLabel = result.canReannounce
-            ? !authenticated
-              ? "Connect to announce"
-              : result.announcedByViewer
-                ? "Announce again"
-                : "Re-announce"
-            : undefined
-          const endpoint = result.kind === "services" ? result.url : undefined
-          const webUrl = endpoint && /^https?:\/\//i.test(endpoint) ? endpoint : undefined
-          const sourceLabel = result.canReannounce ? `${result.announcementCount} announced` : "self-advert"
-
-          return (
-            <article className="result-card" key={result.id}>
-              <div className="result-card__header">
-                <span className="result-card__kind">{KIND_LABELS[result.kind]}</span>
-                <h2 className="result-card__title">
-                  {webUrl ? (
-                    <a className="result-card__title-link" href={webUrl} rel="noreferrer">
-                      {result.title}
-                    </a>
-                  ) : result.title}
-                </h2>
-                <p className="result-card__score">{sourceLabel}</p>
-              </div>
-              {webUrl ? (
-                <a className="result-card__host" href={webUrl} rel="noreferrer">
-                  {webUrl}
-                </a>
+      {results.length ? (
+        <ol className="result-list" role="list">
+          {results.map((result) => (
+            <li key={result.id}>
+              {"urls" in result ? (
+                <SiteCard site={result} watchPost={options.watchPost} isolated={options.isolated} />
+              ) : result.exit ? (
+                <ExitDetails exit={result.exit} npub={result.npub} />
               ) : (
-                <span className="result-card__host">{result.exit ? result.npub : endpoint ?? result.host}</span>
+                <DirectoryRow result={result} {...options} />
               )}
-              {result.summary ? (
-                <p className="result-card__about">{result.exit ? result.summary : snippet(result.summary)}</p>
-              ) : null}
-              {result.badges.length > 0 ? (
-                <div className="result-card__badges" aria-label="Result metadata">
-                  {result.badges.map((badge) => (
-                    <span className="result-card__badge" key={badge}>
-                      {badge}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-              <PostSources sources={result.postSources} watchPost={watchPost} isolated={isolated} />
-              {result.announcementServices ? (
-                <p className="result-card__about">Original listing to re-announce · {result.announcementServices}</p>
-              ) : null}
-              {result.canReannounce ? (
-                <div className="result-card__footer">
-                  {result.announcedByViewer ? <p className="result-card__viewer-badge">You announced this</p> : <span />}
-                  <button
-                    className="announce-button"
-                    disabled={publishingTarget === result.id}
-                    onClick={() => void onReannounce(result)}
-                    type="button"
-                  >
-                    {publishingTarget === result.id ? "Publishing..." : announceLabel}
-                  </button>
-                </div>
-              ) : null}
-              {result.exit ? <ExitDetails exit={result.exit} npub={result.npub} /> : null}
-            </article>
-          )
-        })
+            </li>
+          ))}
+        </ol>
       ) : (
         <p className="empty-state">{emptyText}</p>
       )}
@@ -304,8 +327,9 @@ export default function App({service = directoryService, auth = authService}: Ap
   const handleReannounce = useCallback(async (result: DirectorySearchResult) => {
     if (authSnapshot.status !== "authenticated") {
       setFlashMessage({
+        target: result.id,
         tone: "error",
-        text: "Connect your browser extension before re-announcing a node.",
+        text: "Select “nostr extension” at the top of the page. Then return here to announce.",
       })
       return
     }
@@ -314,6 +338,7 @@ export default function App({service = directoryService, auth = authService}: Ap
 
     if (!signer) {
       setFlashMessage({
+        target: result.id,
         tone: "error",
         text: "Your signer session is no longer available. Log in again.",
       })
@@ -326,11 +351,13 @@ export default function App({service = directoryService, auth = authService}: Ap
     try {
       await service.reannounce(result.id, signer)
       setFlashMessage({
+        target: result.id,
         tone: "success",
-        text: `Published a re-announcement for ${shortNpub(result.npub)}.`,
+        text: "Published a re-announcement.",
       })
     } catch (error) {
       setFlashMessage({
+        target: result.id,
         tone: "error",
         text: errorMessage(error),
       })
@@ -396,7 +423,7 @@ export default function App({service = directoryService, auth = authService}: Ap
           </div>
         ) : (
           <button
-            aria-label="Connect browser extension"
+            aria-label="Connect nostr extension"
             className="auth-corner__button"
             disabled={authSnapshot.status === "authenticating"}
             onClick={handleExtensionLogin}
@@ -417,35 +444,43 @@ export default function App({service = directoryService, auth = authService}: Ap
       </div>
       {view === "settings" ? (
         <section className="settings-shell" aria-label="Relay settings">
-          <p className="brand brand--settings">Relay Settings</p>
-          <p className="settings-copy">{snapshot.isolated
-            ? "A relay override is active. All reads and publications use this relay."
-            : "Use one relay URL per line. Only these relays receive your announcements."}</p>
-          {!snapshot.isolated ? (
-            <p className="status">
-              The directory also reads relay.damus.io, nos.lol and offchain.pub. It searches search.nos.today and relay.ditto.pub for “.fips”. Your searches stay in this browser.
-            </p>
-          ) : null}
+          <h1 className="brand brand--settings">Relay Settings</h1>
           <form className="settings-form" onSubmit={handleRelaySave}>
-            <label className="visually-hidden" htmlFor="relay-list">
-              Relay list
-            </label>
-            <textarea
-              className="relay-textarea"
-              id="relay-list"
-              onChange={(event) => setRelayDraft(event.target.value)}
-              readOnly={snapshot.isolated}
-              spellCheck={false}
-              value={relayDraft}
-            />
-            {!snapshot.isolated && <>
-              <label className="settings-copy">
-                <input type="checkbox" checked={expanded} onChange={(event) => setExpanded(event.target.checked)} />
-                {" "}Expand discovery to public relays
-              </label>
-              <p className="status">
-                This option uses relay monitors and publisher relay lists. Many more relays can see your IP address.
-              </p>
+            <section className="settings-section">
+              <h2>Publication</h2>
+              <p id="relay-help">{snapshot.isolated
+                ? "A relay override is active. All reads and publications use this relay."
+                : "Only these relays receive your announcements. Enter one relay URL per line."}</p>
+              <label htmlFor="relay-list">Relay list</label>
+              <textarea
+                className="relay-textarea"
+                id="relay-list"
+                aria-describedby="relay-help"
+                onChange={(event) => setRelayDraft(event.target.value)}
+                readOnly={snapshot.isolated}
+                spellCheck={false}
+                value={relayDraft}
+              />
+            </section>
+            <section className="settings-section">
+              <h2>Discovery</h2>
+              {snapshot.isolated ? <p>Expanded discovery is off while the relay override is active.</p> : (
+                <>
+                  <p>The directory also reads relay.damus.io, nos.lol and offchain.pub.
+                    It searches search.nos.today and relay.ditto.pub for “.fips”. Your searches stay in this browser.</p>
+                  <p>Exit discovery also checks {EXIT_RELAYS.map((relay) => new URL(relay).hostname).join(", ")}.</p>
+                  <div className="discovery-option">
+                    <input type="checkbox" id="expand-discovery" checked={expanded} aria-describedby="discovery-privacy"
+                      onChange={(event) => setExpanded(event.target.checked)} />
+                    <label htmlFor="expand-discovery">Expand discovery to public relays</label>
+                    <p id="discovery-privacy">
+                      This option uses relay monitors and publisher relay lists. Many more relays can see your IP address.
+                    </p>
+                  </div>
+                </>
+              )}
+            </section>
+            {!snapshot.isolated && (
               <div className="settings-actions">
                 <button className="settings-button settings-button--secondary" onClick={handleResetRelays} type="button">
                   Reset defaults
@@ -454,20 +489,22 @@ export default function App({service = directoryService, auth = authService}: Ap
                   {savingRelays ? "Saving..." : "Save relays"}
                 </button>
               </div>
-            </>}
+            )}
+            {flashMessage && !flashMessage.target && <p role="status" className={`status status--${flashMessage.tone}`}>{flashMessage.text}</p>}
           </form>
-          {snapshot.progress && <p className="status">
-            {snapshot.progress.live} live relays
-            {snapshot.expanded && ` · ${snapshot.progress.candidates} candidates · ${snapshot.progress.checked} checked · ${snapshot.progress.responsive} responded`}
-          </p>}
-          {!snapshot.isolated ? (
-            <p className="status">
-              Exit discovery also checks {EXIT_RELAYS.map((relay) => new URL(relay).hostname).join(", ")}.
-            </p>
-          ) : null}
-          {snapshot.error ? <p className="status status--error">{snapshot.error}</p> : null}
-          {authSnapshot.error ? <p className="status status--error">{authSnapshot.error}</p> : null}
-          {flashMessage ? <p className={`status ${flashMessage.tone === "error" ? "status--error" : "status--success"}`}>{flashMessage.text}</p> : null}
+          <section className="settings-section">
+            <h2>Status</h2>
+            {snapshot.progress ? (
+              <>
+                <p>Live subscriptions · {snapshot.progress.live}</p>
+                {snapshot.expanded && (
+                  <p>{snapshot.progress.candidates} candidates · {snapshot.progress.checked} checked · {snapshot.progress.responsive} responded</p>
+                )}
+              </>
+            ) : <p>{snapshot.status}</p>}
+            {snapshot.error && <p className="status--error">{snapshot.error}</p>}
+            {authSnapshot.error && <p className="status--error">{authSnapshot.error}</p>}
+          </section>
         </section>
       ) : (
         <section className="search-shell" aria-label="Search FIPS services, exits and nodes">
@@ -507,13 +544,13 @@ export default function App({service = directoryService, auth = authService}: Ap
           </div>
           {snapshot.error ? <p className="status status--error">{snapshot.error}</p> : null}
           {authSnapshot.error ? <p className="status status--error">{authSnapshot.error}</p> : null}
-          {flashMessage ? <p className={`status ${flashMessage.tone === "error" ? "status--error" : "status--success"}`}>{flashMessage.text}</p> : null}
           <ResultList
             results={results}
             watchPost={service.watchPost}
             isolated={!!snapshot.isolated}
             authenticated={authSnapshot.status === "authenticated"}
             publishingTarget={publishingTarget}
+            feedback={flashMessage}
             onReannounce={handleReannounce}
             emptyText={emptyText}
           />

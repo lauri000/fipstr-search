@@ -1,4 +1,4 @@
-import {fireEvent, render, screen, within} from "@testing-library/react"
+import {act, fireEvent, render, screen, within} from "@testing-library/react"
 import {nip19} from "nostr-tools"
 import {afterEach, describe, expect, it, vi} from "vitest"
 
@@ -63,6 +63,44 @@ describe("website sources", () => {
     expect(card.getAllByRole("link")).toHaveLength(1)
   })
 
+  it("watches only nearby posts, keeps the listener across renders and releases it on exit and unmount", () => {
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    let notify!: (visible: boolean) => void
+    vi.stubGlobal("IntersectionObserver", class {
+      observe = observe
+      disconnect = disconnect
+      constructor(callback: (entries: {isIntersecting: boolean}[]) => void) {
+        notify = (visible) => act(() => callback([{isIntersecting: visible}]))
+      }
+    })
+    const {watchPost, stop, unmount} = showResults([relay], {[visitor.eventId]: {content: "A relay"}})
+    expect(observe).toHaveBeenCalledOnce()
+    expect(watchPost).not.toHaveBeenCalled()
+    notify(true)
+    fireEvent.change(screen.getByRole("searchbox"), {target: {value: "relay"}})
+    notify(true)
+    expect(watchPost).toHaveBeenCalledOnce()
+    expect(screen.getByText("A relay")).toBeVisible()
+    notify(false)
+    expect(stop).toHaveBeenCalledOnce()
+    notify(true)
+    expect(watchPost).toHaveBeenCalledTimes(2)
+    unmount()
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(stop).toHaveBeenCalledTimes(2)
+  })
+
+  it("uses the full URL once as the heading when a source post supplies a placeholder title", () => {
+    const url = `https://${host}:8443/path/index.html?q=two#intro`
+    showResults([{...endpoint(url), title: "HTTPS service", alias: "HTTPS service", services: "https:8443/path/index.html?q=two#intro",
+      announcementCount: 1, canReannounce: true}])
+    const row = screen.getByRole("article", {name: url})
+    expect(within(row).getByRole("heading").textContent).toBe(url)
+    expect(row.textContent?.split(url)).toHaveLength(2)
+    expect(within(row).getByRole("link")).toHaveAttribute("href", url)
+  })
+
   it("shows one site before the source post and expands 21 file links independently of the post", () => {
     const digest = "c".repeat(64)
     const urls = Array.from({length: 21}, (_, n) => `http://${host}/blossom/${n || digest}.md`)
@@ -93,12 +131,13 @@ describe("website sources", () => {
 
     const expandPost = card.getByRole("button", {name: "Show full post", expanded: false})
     const body = document.getElementById(expandPost.getAttribute("aria-controls")!)!
+    expect(body.compareDocumentPosition(expandPost) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(body).toHaveTextContent("Books on FIPS")
     expect(body).toHaveTextContent(urls[0])
     expect(body).not.toHaveTextContent("Book 20")
     expect(within(body).queryByRole("link")).not.toBeInTheDocument()
     expect(card.getAllByRole("link")).toEqual([link])
-    fireEvent.click(card.getByRole("button", {name: "+20 links", expanded: false}))
+    fireEvent.click(card.getByRole("button", {name: "Show 20 more links", expanded: false}))
     const more = within(card.getByRole("list")).getAllByRole("link")
     expect(more.map((anchor) => anchor.getAttribute("href"))).toEqual(urls.slice(1))
     expect(more.map((anchor) => anchor.textContent)).toEqual(urls.slice(1))
@@ -127,6 +166,9 @@ describe("website sources", () => {
     showResults([endpoint(url)], {[visitor.eventId]: {content}})
     const button = screen.getByRole("button", {name: "Show full post"})
     const body = document.getElementById(button.getAttribute("aria-controls")!)!
+    const heading = screen.getByRole("heading", {level: 2, name: url})
+    expect(heading.textContent).toBe(url)
+    expect(within(heading).getByRole("link")).toHaveAttribute("href", url)
     expect(body).toHaveTextContent(url)
     expect(body).not.toHaveTextContent("More")
     fireEvent.click(button)
@@ -159,7 +201,7 @@ describe("website sources", () => {
     const cards = screen.getAllByRole("article").map((article) => within(article))
     expect(cards).toHaveLength(6)
     expect(cards.slice(0, 3).map((card) => card.getByRole("link").getAttribute("href"))).toEqual([urls[0], urls[2], urls[3]])
-    fireEvent.click(cards[0].getByRole("button", {name: "+1 link"}))
+    fireEvent.click(cards[0].getByRole("button", {name: "Show 1 more link"}))
     expect(cards[0].getAllByRole("link")[1]).toHaveAttribute("href", urls[1])
     cards.slice(3).forEach((card, index) => {
       expect(card.getByText("WebSocket")).toBeVisible()
@@ -179,7 +221,7 @@ describe("website sources", () => {
     }], {[owner.eventId]: {content: "My new relay"}, [visitor.eventId]: {content: "Recommended relay"}})
     const card = within(screen.getByRole("article"))
     expect(card.getByRole("heading", {name: "Relay"})).toBeVisible()
-    expect(card.getByText("3 announced")).toBeVisible()
+    expect(card.getByText("3 announcers")).toBeVisible()
     expect(card.getByRole("button", {name: "Connect to announce"})).toBeVisible()
     expect(watchPost).toHaveBeenCalledOnce()
     expect(card.getByText("My new relay")).toBeVisible()
@@ -195,6 +237,36 @@ describe("website sources", () => {
     expect(stop).toHaveBeenCalledOnce()
     expect(fetch).not.toHaveBeenCalled()
     expect(socket).not.toHaveBeenCalled()
+  })
+
+  it("keeps exact announced paths separate from a grouped site and independently controls paths, post bodies and sources", () => {
+    const urls = ["docs", "status", "more", "api"].map((path) => `https://${host}/${path}`)
+    const announced = {...endpoint(urls[0], [owner]), title: "Documentation", canReannounce: true,
+      announcementCount: 1, services: "https:443/docs", badges: ["announcement", "owner-signed post"]}
+    const {watchPost} = showResults([
+      endpoint(urls[2], [visitor, owner]), announced, endpoint(urls[1]), {...announced, id: "api", url: urls[3]},
+    ], {[visitor.eventId]: {content: "Public notes"}, [owner.eventId]: {content: "Documentation release"}})
+    expect(screen.getByText("3 results")).toBeVisible()
+    const [site, explicit, api] = screen.getAllByRole("article").map((row) => within(row))
+    expect(site.getByRole("heading").textContent).toBe(urls[2])
+    expect(explicit.getByRole("link")).toHaveAttribute("href", urls[0])
+    expect(api.getByRole("link")).toHaveAttribute("href", urls[3])
+    expect(explicit.getByText("Owner-signed post")).toBeVisible()
+    expect(explicit.queryByText("Owner signed")).not.toBeInTheDocument()
+    expect(explicit.getByRole("button", {name: "Connect to announce"})).toBeEnabled()
+    const body = site.getByRole("button", {name: "Show full post"})
+    const paths = site.getByRole("button", {name: "Show 1 more link"})
+    const posts = site.getByRole("button", {name: "Show 1 more post"})
+    fireEvent.click(body)
+    fireEvent.click(paths)
+    fireEvent.click(posts)
+    expect(site.getByRole("link", {name: urls[1]})).toBeVisible()
+    expect(site.getByText("Documentation release")).toBeVisible()
+    fireEvent.click(paths)
+    expect(paths).toHaveAttribute("aria-expanded", "false")
+    expect(body).toHaveAttribute("aria-expanded", "true")
+    expect(posts).toHaveAttribute("aria-expanded", "true")
+    expect(watchPost).toHaveBeenCalledTimes(4)
   })
 
   it.each([

@@ -1,6 +1,7 @@
 import * as nip19 from "nostr-tools/nip19"
 import {type ReactNode, useEffect, useId, useMemo, useRef, useState} from "react"
 
+import ResultRow, {SiteLink} from "./ResultRow"
 import {isPublicHost} from "./lib/monitors"
 import type {DirectoryRuntime, DirectorySearchResult, PostDetails, PostSource} from "./lib/types"
 import {websiteMatches} from "./lib/websiteUrls"
@@ -57,7 +58,7 @@ function Avatar({name, picture}: {name: string; picture?: string}) {
   return (
     <span className="post-avatar" aria-hidden="true">
       {picture && picture !== failed ? (
-        <img alt="" width="42" height="42" loading="lazy" decoding="async"
+        <img alt="" width="32" height="32" loading="lazy" decoding="async"
           referrerPolicy="no-referrer" src={picture} onError={() => setFailed(picture)} />
       ) : initials.toUpperCase()}
     </span>
@@ -88,7 +89,7 @@ function postBody(content: string) {
 
 function OriginalPost({source, watchPost, isolated}: PostOptions & {source: PostSource}) {
   const {eventId, authorPubkey, createdAt, owner} = source
-  const [details, setDetails] = useState<PostDetails>({})
+  const [details, setDetails] = useState<PostDetails>()
   const [full, setFull] = useState(false)
   const bodyId = useId()
   const element = useRef<HTMLDivElement>(null)
@@ -110,20 +111,21 @@ function OriginalPost({source, watchPost, isolated}: PostOptions & {source: Post
   }, [watchPost, eventId, authorPubkey, createdAt, owner])
 
   const npub = nip19.npubEncode(authorPubkey)
+  const content = details?.content
   const body = useMemo(() => {
-    if (!details.content) return
-    return full ? postBody(details.content) : postPreview(details.content)
-  }, [details.content, full])
-  const author = details.name || shortNpub(npub)
+    if (!content) return
+    return full ? postBody(content) : postPreview(content)
+  }, [content, full])
+  const author = details?.name || shortNpub(npub)
   const date = new Date(createdAt * 1000)
   return (
-    <div className="original-post" ref={element}>
+    <div className="original-post" ref={element} aria-busy={!!watchPost && !details}>
       <div className="post-byline">
-        <Avatar name={author} picture={isolated ? undefined : avatarUrl(details.picture)} />
+        <Avatar name={author} picture={isolated ? undefined : avatarUrl(details?.picture)} />
         <div>
           <div className="post-author">
             <strong dir="auto">{author}</strong>
-            {details.name && <span title={npub}>{shortNpub(npub)}</span>}
+            {details?.name && <span title={npub}>{shortNpub(npub)}</span>}
           </div>
           <div className="post-meta">
             {Number.isFinite(date.getTime()) && (
@@ -134,14 +136,16 @@ function OriginalPost({source, watchPost, isolated}: PostOptions & {source: Post
             <span>{owner ? "Owner-signed post" : "Community mention"}</span>
           </div>
         </div>
-        {body && (
-          <button type="button" className="post-toggle" aria-controls={bodyId} aria-expanded={full}
+      </div>
+      {body && (
+        <>
+          <div id={bodyId} className="post-text" dir="auto">{body}</div>
+          <button type="button" className="row-button" aria-controls={bodyId} aria-expanded={full}
             onClick={() => setFull(!full)}>
             {full ? "Show less" : "Show full post"}
           </button>
-        )}
-      </div>
-      {body && <div id={bodyId} className="post-text" dir="auto">{body}</div>}
+        </>
+      )}
     </div>
   )
 }
@@ -158,7 +162,7 @@ export function PostSources({sources, ...options}: PostOptions & {sources?: Post
         <OriginalPost key={source.eventId} source={source} {...options} />
       ))}
       {more > 0 && (
-        <button type="button" className="post-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <button type="button" className="row-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? "Show fewer posts" : `Show ${more} more post${more === 1 ? "" : "s"}`}
         </button>
       )}
@@ -171,30 +175,27 @@ export function SiteCard({site, ...options}: PostOptions & {site: MentionedSite}
   const url = site.urls[0]
   const web = /^https?:\/\//i.test(url)
   const more = site.urls.length - 1
+  const posts = [...site.sources.values()]
+  const toggle = more > 0 && (
+    <button type="button" className="row-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? "Hide links" : `Show ${more} more link${more === 1 ? "" : "s"}`}
+    </button>
+  )
   return (
-    <article className="result-card">
-      <div className="result-card__header">
-        <span className="result-card__kind">{web ? "FIPS site" : "WebSocket"}</span>
-        <h2 className="result-card__title site-title">
-          {web ? (
-            <a className="result-card__title-link" href={url} title={url} rel="noreferrer">{url}</a>
-          ) : url}
-        </h2>
-        {more > 0 && (
-          <button type="button" className="result-card__score site-links-toggle"
-            aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            {expanded ? "Hide links" : `+${more} link${more === 1 ? "" : "s"}`}
-          </button>
-        )}
-      </div>
+    <ResultRow
+      label={web ? "FIPS site" : "WebSocket"}
+      source={[`${posts.length} post${posts.length === 1 ? "" : "s"}`]}
+      address={url}
+      action={toggle}
+    >
       {expanded && more > 0 && (
-        <ul className="site-links">
+        <ul className="site-links" aria-label="Additional links">
           {site.urls.slice(1).map((href) => (
-            <li key={href}><a href={href} title={href} rel="noreferrer">{href}</a></li>
+            <li key={href}><SiteLink url={href} /></li>
           ))}
         </ul>
       )}
-      <PostSources sources={[...site.sources.values()]} {...options} />
-    </article>
+      <PostSources sources={posts} {...options} />
+    </ResultRow>
   )
 }
