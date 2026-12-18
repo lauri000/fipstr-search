@@ -1,43 +1,83 @@
-import {nip19, type Event} from "nostr-tools"
+import {getEventUID} from "applesauce-core/helpers/event"
+import {getExpirationTimestamp} from "applesauce-core/helpers/expiration"
+import type {Event} from "nostr-tools/pure"
+import * as nip19 from "nostr-tools/nip19"
 
-import {announcementKey, identifier, isRecordNewer, normalizeAnnouncementEvent, normalizeCachedAnnouncementRecord, parseExpiration} from "./normalize"
-import {extractWebsiteUrls} from "./websiteUrls"
-import {DISCOVERY_KIND, type AnnouncementRecord, type Revision} from "./types"
 import {isExitCandidate, EXIT_KIND} from "./exitAdvert"
+import {isRecordNewer, MAX_ITEMS_PER_EVENT, normalizeAnnouncementEvent, normalizeCachedAnnouncementRecord} from "./normalize"
+import {DISCOVERY_KIND, type AnnouncementRecord, type Revision} from "./types"
+import {extractWebsiteUrls} from "./websiteUrls"
 
-// The revision of an expired or withdrawn addressable event still wins
-// over older copies returned by another relay. Keep only its ordering data.
+export const MAX_DIRECTORY_KEYS = 20_000
+const MAX_EVENT_LENGTH = 32_768
+const MAX_ADDRESS_LENGTH = 512
+
+type OnChange = (id: string, previous?: AnnouncementRecord, next?: AnnouncementRecord) => void
+
+// Bound work before parsing JSON, constructing index terms or decoding public keys.
+export function withinEventLimits(event: Event) {
+  if (event.tags.length > 256) return false
+  let length = event.content.length
+  for (const tag of event.tags) {
+    if (tag.length > 64) return false
+    for (const word of tag) length += word.length
+  }
+  return length <= MAX_EVENT_LENGTH
+}
+
+// Keep the winning revision after expiry or withdrawal. A late copy from a
+// different relay must never restore a superseded listing.
 export class DirectoryRecords {
   readonly active = new Map<string, AnnouncementRecord>()
   readonly removed = new Map<string, Revision>()
+  private readonly onChange?: OnChange
+  private next?: number
 
-  constructor(cached: AnnouncementRecord[] = [], removed: Revision[] = []) {
+  constructor(cached: AnnouncementRecord[] = [], removed: Revision[] = [], onChange?: OnChange) {
     for (const revision of removed) this.removed.set(revision.id, revision)
     for (const item of cached) {
-      const record = item.source === "post" ? item : normalizeCachedAnnouncementRecord(item)
-      this.replace(record, record)
+      const record = normalizeCachedAnnouncementRecord(item)
+      const marker = this.removed.get(record.id)
+      const current = this.active.get(record.id) ?? marker
+      if (!current || isRecordNewer(record, current)) this.write(record.id, record)
+      if (item.id !== record.id) onChange?.(item.id)
+      if (item.id !== record.id || marker) onChange?.(record.id)
     }
+    this.onChange = onChange
     this.expire()
   }
 
+  private get full() {
+    return this.active.size + this.removed.size >= MAX_DIRECTORY_KEYS
+  }
+
   apply(event: Event) {
+    if (!Number.isSafeInteger(event.created_at) || event.created_at < 0) return false
+    if (event.kind === 1) return withinEventLimits(event) && this.addPost(event)
     if (event.kind === EXIT_KIND) {
       if (!isExitCandidate(event, Math.floor(Date.now() / 1000))) return false
     } else if (event.kind !== DISCOVERY_KIND) return false
-    const id = announcementKey(event.pubkey, identifier(event.tags), event.kind)
+
+    const id = getEventUID(event)
+    const current = this.active.get(id) ?? this.removed.get(id)
     const revision = {id, createdAt: event.created_at, eventId: event.id}
-    return this.replace(revision, normalizeAnnouncementEvent(event))
+    if (current ? !isRecordNewer(revision, current) : this.full || id.length > MAX_ADDRESS_LENGTH) return false
+
+    // A verified replacement still supersedes the older revision when its
+    // payload is too large to index. Retain only the address, time and ID.
+    const record = withinEventLimits(event) ? normalizeAnnouncementEvent(event) : null
+    this.write(id, record ?? undefined, revision)
+    return true
   }
 
-  // A regular kind 1 note can mention multiple nodes. Keep only the
-  // endpoints and signed provenance, never the surrounding post text.
-  addPost(event: Event) {
-    if (event.kind !== 1) return false
-    const expiresAt = parseExpiration(event.tags)
-    if (expiresAt !== undefined && expiresAt <= Date.now() / 1000) return false
+  // A regular kind 1 note can mention multiple nodes. Retain the endpoints
+  // and signed provenance without the surrounding text.
+  private addPost(event: Event) {
+    const expiresAt = getExpirationTimestamp(event)
+    if (this.full || (expiresAt !== undefined && expiresAt <= Date.now() / 1000)) return false
 
     const posts = new Map<string, AnnouncementRecord>()
-    for (const {npub, protocol, port, path} of extractWebsiteUrls(event.content)) {
+    for (const {npub, protocol, port, path} of extractWebsiteUrls(event.content).slice(0, MAX_ITEMS_PER_EVENT)) {
       const id = `1:${event.id}:${npub}`
       if (this.active.has(id)) continue
       let record = posts.get(id)
@@ -51,36 +91,42 @@ export class DirectoryRecords {
       }
       record.services.push({name: protocol, protocol, port, path})
     }
-    for (const [id, record] of posts) this.active.set(id, record)
+    for (const [id, record] of posts) {
+      if (this.full) break
+      this.write(id, record)
+    }
     return posts.size > 0
   }
 
-  private replace({id, createdAt, eventId}: Revision, record: AnnouncementRecord | null) {
-    const current = this.active.get(id) ?? this.removed.get(id)
-    if (current && !isRecordNewer({createdAt, eventId}, current)) return false
-
-    if (record) {
-      this.active.set(id, record)
+  private write(id: string, next?: AnnouncementRecord, removed?: Revision) {
+    const previous = this.active.get(id)
+    if (previous?.expiresAt === this.next) this.next = undefined
+    if (next) {
+      this.active.set(id, next)
       this.removed.delete(id)
+      if (this.next !== undefined && next.expiresAt !== undefined) this.next = Math.min(this.next, next.expiresAt)
     } else {
       this.active.delete(id)
-      this.removed.set(id, {id, createdAt, eventId})
+      if (removed) this.removed.set(id, removed)
+    }
+    this.onChange?.(id, previous, next)
+  }
+
+  expire(now = Date.now() / 1000) {
+    if (this.nextExpiration() > now) return false
+    for (const {id, createdAt, eventId, expiresAt, source} of this.active.values()) {
+      if (expiresAt !== undefined && expiresAt <= now) {
+        this.write(id, undefined, source === "post" ? undefined : {id, createdAt, eventId})
+      }
     }
     return true
   }
 
-  expire(now = Date.now() / 1000) {
-    for (const {id, createdAt, eventId, expiresAt, source} of this.active.values()) {
-      if (expiresAt !== undefined && expiresAt <= now) {
-        this.active.delete(id)
-        if (source !== "post") this.removed.set(id, {id, createdAt, eventId})
-      }
-    }
-  }
-
   nextExpiration() {
-    let next = Infinity
-    for (const record of this.active.values()) next = Math.min(next, record.expiresAt ?? Infinity)
-    return next
+    if (this.next === undefined) {
+      this.next = Infinity
+      for (const record of this.active.values()) this.next = Math.min(this.next, record.expiresAt ?? Infinity)
+    }
+    return this.next
   }
 }

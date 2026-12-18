@@ -1,6 +1,7 @@
-import {finalizeEvent, generateSecretKey, getPublicKey, nip19, type Event, type SimplePool} from "nostr-tools"
+import {finalizeEvent, generateSecretKey, getPublicKey, nip19, type Event} from "nostr-tools"
 import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from "vitest"
 
+import {fakeRelays} from "../test/fakeRelays"
 import {clearDirectoryState, loadDirectoryState} from "./db"
 import {DirectoryService} from "./directoryService"
 
@@ -37,23 +38,13 @@ function fixtures() {
 }
 
 async function startDirectory(exits: Event[], announcements: Event[] = []) {
-  const pool = {
-    querySync: vi.fn<SimplePool["querySync"]>(async (_relays, filter) => {
-      if (filter.kinds?.includes(30078)) return exits
-      if (filter.kinds?.includes(37195)) return announcements
-      return []
-    }),
-    subscribe: vi.fn<SimplePool["subscribe"]>(() => ({close: vi.fn()})),
-    destroy: vi.fn(),
-    publish: vi.fn(),
-  }
-  const service = new DirectoryService(directoryRelays, pool)
+  const pool = fakeRelays([...exits, ...announcements])
+  const service = new DirectoryService(directoryRelays, () => pool)
   const stop = service.start()
   onTestFinished(stop)
   await vi.waitFor(() => expect(service.getSnapshot().syncing).toBe(false))
-  const receive = pool.subscribe.mock.calls.find(([, filter]) => filter.kinds?.includes(30078))![2].onevent!
   const browse = () => service.search("", undefined, ["exits"])
-  return {service, pool, receive, browse, stop}
+  return {service, pool, receive: pool.receive, browse, stop}
 }
 
 describe("DirectoryService exit discovery", () => {
@@ -61,7 +52,7 @@ describe("DirectoryService exit discovery", () => {
     await clearDirectoryState()
     vi.stubEnv("VITE_USE_LOCAL_RELAY", "")
     vi.stubEnv("VITE_USE_TEST_RELAY", "")
-    vi.useFakeTimers({toFake: ["Date", "setTimeout", "clearTimeout"]})
+    vi.useFakeTimers({toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]})
     vi.setSystemTime(now * 1000)
   })
 
@@ -77,11 +68,13 @@ describe("DirectoryService exit discovery", () => {
     const unrelated = advert("Other app", now, now + 60, "other")
     const {pool, service, browse, receive} = await startDirectory([valid, forged, unrelated], [human])
 
-    for (const mock of [pool.querySync, pool.subscribe]) {
-      expect(mock).toHaveBeenCalledWith(publicRelays, exitFilter, expect.anything())
-      expect(mock).toHaveBeenCalledWith(directoryRelays, {kinds: [37195]}, expect.anything())
-      mock.mockClear()
+    for (const url of publicRelays) {
+      expect(pool.read).toHaveBeenCalledWith(url, expect.arrayContaining([expect.objectContaining(exitFilter)]), true)
     }
+    expect(pool.read).toHaveBeenCalledWith(
+      directoryRelays[0], expect.arrayContaining([expect.objectContaining({kinds: [37195]})]), true,
+    )
+    pool.read.mockClear()
     expect(service.getSnapshot().relays).toEqual(directoryRelays)
     expect(service.search(npub)).toHaveLength(3)
     expect(service.search("", undefined, []).map((result) => result.kind)).toEqual(["exits", "services", "nodes"])
@@ -103,8 +96,7 @@ describe("DirectoryService exit discovery", () => {
     await expect(service.reannounce(exit.id, {method: "nip07", npub, pubkey: valid.pubkey, signEvent})).rejects.toThrow()
     expect(signEvent).not.toHaveBeenCalled()
     expect(pool.publish).not.toHaveBeenCalled()
-    expect(pool.querySync).not.toHaveBeenCalled()
-    expect(pool.subscribe).not.toHaveBeenCalled()
+    expect(pool.read).not.toHaveBeenCalled()
   })
 
   it("replaces live exits, expires them without new traffic and rejects older replays after reload", async () => {
@@ -120,7 +112,7 @@ describe("DirectoryService exit discovery", () => {
     expect(browse()).toEqual([])
     receive(old)
     expect(browse()).toEqual([])
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(250)
     expect((await loadDirectoryState()).announcements).toEqual([])
     stop()
     const restarted = await startDirectory([old])

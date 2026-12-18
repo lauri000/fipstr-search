@@ -26,7 +26,7 @@ const result: DirectorySearchResult = {
 
 function renderDirectory() {
   const snapshot = {
-    status: "Loaded", nodesCount: 1, hydrated: true, syncing: false, relayCount: 1, relays: ["wss://directory.example/"],
+    status: "Loaded", hydrated: true, syncing: false, relays: ["wss://directory.example/"],
   }
   const search = vi.fn<DirectoryRuntime["search"]>((query, _pubkey, kinds) =>
     (!kinds?.length || kinds.includes("exits")) && exit.name.includes(query) ? [result] : [],

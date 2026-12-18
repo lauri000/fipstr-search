@@ -1,6 +1,7 @@
-import {finalizeEvent, generateSecretKey, getPublicKey, nip19, type Event, type Filter, type SimplePool} from "nostr-tools"
+import {finalizeEvent, generateSecretKey, getPublicKey, nip19, type Event} from "nostr-tools"
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 
+import {fakeRelays} from "../test/fakeRelays"
 import {clearDirectoryState, loadDirectoryState} from "./db"
 import {DirectoryService} from "./directoryService"
 
@@ -8,17 +9,8 @@ const directoryRelays = ["wss://directory.example/"]
 const now = 1_800_000_000
 
 function startDirectory(search: Event[], tagged: Event[], listings: Event[] = []) {
-  const pool = {
-    destroy: vi.fn(),
-    publish: vi.fn(() => []),
-    querySync: vi.fn(async (_relays: string[], filter: Filter) => {
-      if (filter.search === ".fips") return search
-      if (filter["#t"]?.includes("fips")) return tagged
-      return filter.kinds?.includes(37195) ? listings : []
-    }),
-    subscribe: vi.fn<SimplePool["subscribe"]>(() => ({close: vi.fn()})),
-  }
-  const service = new DirectoryService(directoryRelays, pool)
+  const pool = fakeRelays([...tagged, ...listings], search)
+  const service = new DirectoryService(directoryRelays, () => pool)
   const stop = service.start()
   return {service, pool, stop}
 }
@@ -28,7 +20,7 @@ describe("public website discovery", () => {
     await clearDirectoryState()
     vi.stubEnv("VITE_USE_LOCAL_RELAY", "")
     vi.stubEnv("VITE_USE_TEST_RELAY", "")
-    vi.useFakeTimers({toFake: ["Date", "setTimeout", "clearTimeout"]})
+    vi.useFakeTimers({toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]})
     vi.setSystemTime(now * 1000)
   })
 
@@ -46,20 +38,14 @@ describe("public website discovery", () => {
 
     try {
       await vi.waitFor(() => expect(service.getSnapshot().syncing).toBe(false))
-      expect(pool.querySync).toHaveBeenCalledWith(
-        ["wss://search.nos.today/", "wss://relay.ditto.pub/"],
-        {kinds: [1], search: ".fips", limit: 500},
-        expect.anything(),
-      )
+      for (const url of ["wss://search.nos.today/", "wss://relay.ditto.pub/"]) {
+        expect(pool.read).toHaveBeenCalledWith(url, [{kinds: [1], search: ".fips", limit: 500}], false)
+      }
       const tagged = {kinds: [1], "#t": ["fips"], limit: 500}
-      expect(pool.querySync).toHaveBeenCalledWith(directoryRelays, tagged, expect.anything())
-      expect(pool.subscribe).toHaveBeenCalledWith(directoryRelays, tagged, expect.anything())
-      const onPost = pool.subscribe.mock.calls.find(([, filter]) => filter["#t"])?.[2].onevent
-      if (!onPost) throw new Error("Missing live post subscription")
-      expect(pool.subscribe.mock.calls.some(([, filter]) => filter.search)).toBe(false)
-
-      const queryCount = pool.querySync.mock.calls.length
-      const subscriptionCount = pool.subscribe.mock.calls.length
+      expect(pool.read).toHaveBeenCalledWith(directoryRelays[0], expect.arrayContaining([tagged]), true)
+      expect(pool.read.mock.calls.some(([, filters, live]) => live && filters.some((f) => f.search))).toBe(false)
+      const onPost = pool.receive
+      const queryCount = pool.read.mock.calls.length
       expect(service.search("manual")[0]).toMatchObject({url: found.content, canReannounce: false})
       // A relay may return unrelated notes or tampered copies. Neither is evidence.
       onPost(finalizeEvent({kind: 1, created_at: now, tags: [], content: live.content}, author))
@@ -69,8 +55,7 @@ describe("public website discovery", () => {
       expect(service.search("feed")[0]).toMatchObject({url: live.content, canReannounce: false})
       expect(service.search("manual", undefined, ["nodes"])).toHaveLength(0)
       service.search("private local query")
-      expect(pool.querySync).toHaveBeenCalledTimes(queryCount)
-      expect(pool.subscribe).toHaveBeenCalledTimes(subscriptionCount)
+      expect(pool.read).toHaveBeenCalledTimes(queryCount)
       expect(pool.publish).not.toHaveBeenCalled()
     } finally {
       stop()

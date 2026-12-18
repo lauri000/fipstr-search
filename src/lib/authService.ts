@@ -1,6 +1,7 @@
-import {nip19, verifyEvent} from "nostr-tools"
+import {npubEncode} from "nostr-tools/nip19"
+import {verifyEvent} from "nostr-tools/pure"
 
-import type {AuthRuntime, AuthSnapshot, PublishSigner, UnsignedDiscoveryEvent} from "./types"
+import type {AuthRuntime, AuthSnapshot, PublishSigner} from "./types"
 
 const EXTENSION_WAIT_MS = 4_000
 const EXTENSION_POLL_MS = 250
@@ -60,30 +61,41 @@ function snapshotWithAvailability(snapshot: Omit<AuthSnapshot, "extensionAvailab
   }
 }
 
-function errorMessage(error: unknown) {
-  if (error instanceof Error) {
-    return error.message
-  }
+// Some extensions inject their API after the page loads.
+function waitForExtension(signal: AbortSignal) {
+  const existing = getNostrExtension()
+  if (existing || signal.aborted || typeof window === "undefined") return existing
 
-  return "Unknown signer error"
+  return new Promise<NostrExtension | undefined>((resolve) => {
+    const deadline = Date.now() + EXTENSION_WAIT_MS
+    const check = () => {
+      const extension = getNostrExtension()
+      if (!signal.aborted && !extension && Date.now() < deadline) return
+      clearInterval(interval)
+      signal.removeEventListener("abort", check)
+      resolve(extension)
+    }
+    const interval = window.setInterval(check, EXTENSION_POLL_MS)
+    signal.addEventListener("abort", check)
+  })
 }
 
 export class AuthService implements AuthRuntime {
   private readonly listeners = new Set<() => void>()
+  private stopMonitoring?: () => void
+  private session?: AbortController
   private signer: PublishSigner | null = null
-  private monitorInterval?: ReturnType<typeof setInterval>
-  private monitorTimeout?: ReturnType<typeof setTimeout>
-  private monitoringReady = false
-  private state: AuthSnapshot = snapshotWithAvailability({
-    status: "anonymous",
-  })
+  private state = snapshotWithAvailability({status: "anonymous"})
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
-    this.ensureMonitoring()
-    this.refreshExtensionAvailability()
+    if (!this.stopMonitoring && typeof window !== "undefined") this.stopMonitoring = this.monitor()
     return () => {
       this.listeners.delete(listener)
+      if (this.listeners.size) return
+      this.stopMonitoring?.()
+      this.stopMonitoring = undefined
+      if (this.state.status === "authenticating") this.logout()
     }
   }
 
@@ -92,179 +104,79 @@ export class AuthService implements AuthRuntime {
   getSigner = () => this.signer
 
   logout = () => {
+    this.session?.abort()
+    this.session = undefined
     this.signer = null
-    this.setState({
-      status: "anonymous",
-    })
+    this.setState({status: "anonymous"})
   }
 
   async connectWithExtension() {
-    this.ensureMonitoring()
-
-    const extension = await this.waitForExtension()
-
-    if (!extension) {
-      this.setState({
-        status: "anonymous",
-        error: firefoxMissingExtensionError(),
-      })
-      return
-    }
-
-    this.setState({
-      status: "authenticating",
-    })
+    this.session?.abort()
+    this.session = new AbortController()
+    const {signal} = this.session
+    this.signer = null
+    this.setState({status: "authenticating"})
 
     try {
+      const extension = await waitForExtension(signal)
+      if (signal.aborted) return
+      if (!extension) throw new Error(firefoxMissingExtensionError())
+
       const pubkey = await extension.getPublicKey()
-      const npub = nip19.npubEncode(pubkey)
-      const signer: PublishSigner = {
-        method: "nip07",
-        pubkey,
-        npub,
-        signEvent: async (eventTemplate: UnsignedDiscoveryEvent) => {
-          const signed = await extension.signEvent({
-            ...eventTemplate,
-            pubkey,
-          })
-
-          if (signed.pubkey !== pubkey) {
-            throw new Error("The signer returned a different public key.")
-          }
-
-          if (!verifyEvent(signed)) {
-            throw new Error("The signer returned an invalid signature.")
-          }
-
+      if (signal.aborted) return
+      const npub = npubEncode(pubkey)
+      this.signer = {
+        method: "nip07", pubkey, npub,
+        signEvent: async (event) => {
+          // A browser prompt can stay open after the user logs out.
+          signal.throwIfAborted()
+          const signed = await extension.signEvent({...event, pubkey})
+          signal.throwIfAborted()
+          if (signed.pubkey !== pubkey) throw new Error("The signer returned a different public key.")
+          if (!verifyEvent(signed)) throw new Error("The signer returned an invalid signature.")
           return signed
         },
       }
-
-      this.signer = signer
-      this.setState({
-        status: "authenticated",
-        pubkey,
-        npub,
-        method: signer.method,
-      })
+      this.setState({status: "authenticated", pubkey, npub, method: this.signer.method})
     } catch (error) {
-      this.signer = null
-      this.setState({
-        status: "anonymous",
-        error: errorMessage(error),
-      })
+      if (signal.aborted) return
+      this.session = undefined
+      this.setState({status: "anonymous", error: error instanceof Error ? error.message : "Unknown signer error"})
     }
   }
 
-  private emit() {
-    for (const listener of this.listeners) {
-      listener()
-    }
+  private setState(next: Omit<AuthSnapshot, "extensionAvailable">) {
+    this.state = snapshotWithAvailability(next)
+    for (const listener of this.listeners) listener()
   }
 
-  private setState(nextState: Omit<AuthSnapshot, "extensionAvailable">) {
-    this.state = snapshotWithAvailability({
-      ...nextState,
-    })
-    this.emit()
-  }
-
-  private ensureMonitoring() {
-    if (this.monitoringReady || typeof window === "undefined") {
-      return
+  private monitor() {
+    const controller = new AbortController()
+    const {signal} = controller
+    let timeout: number | undefined
+    const check = (deadline: number) => {
+      const available = Boolean(getNostrExtension())
+      const clearError = available && this.state.error?.startsWith(DEFAULT_MISSING_EXTENSION_ERROR)
+      if (available !== this.state.extensionAvailable || clearError) {
+        this.setState({...this.state, error: clearError ? undefined : this.state.error})
+      }
+      if (!available && !signal.aborted && Date.now() < deadline) {
+        timeout = window.setTimeout(() => check(deadline), EXTENSION_POLL_MS)
+      }
     }
-
-    this.monitoringReady = true
-
     const refresh = () => {
-      const available = this.refreshExtensionAvailability()
-
-      if (available) {
-        this.stopPolling()
-      } else {
-        this.startPolling()
-      }
+      clearTimeout(timeout)
+      check(Date.now() + EXTENSION_MONITOR_MS)
     }
-
-    window.addEventListener("focus", refresh)
-    window.addEventListener("pageshow", refresh)
-    window.addEventListener("load", refresh, {once: true})
-
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", refresh)
+    window.addEventListener("focus", refresh, {signal})
+    window.addEventListener("pageshow", refresh, {signal})
+    window.addEventListener("load", refresh, {signal, once: true})
+    document.addEventListener("visibilitychange", refresh, {signal})
+    refresh()
+    return () => {
+      controller.abort()
+      clearTimeout(timeout)
     }
-
-    this.startPolling()
-    queueMicrotask(refresh)
-  }
-
-  private refreshExtensionAvailability() {
-    const available = Boolean(getNostrExtension())
-    const nextError =
-      available && this.state.status === "anonymous" && this.state.error?.startsWith(DEFAULT_MISSING_EXTENSION_ERROR)
-        ? undefined
-        : this.state.error
-
-    if (available === this.state.extensionAvailable && nextError === this.state.error) {
-      return available
-    }
-
-    this.state = {
-      ...this.state,
-      extensionAvailable: available,
-      error: nextError,
-    }
-    this.emit()
-    return available
-  }
-
-  private startPolling() {
-    if (this.monitorInterval || typeof window === "undefined") {
-      return
-    }
-
-    this.monitorInterval = window.setInterval(() => {
-      if (this.refreshExtensionAvailability()) {
-        this.stopPolling()
-      }
-    }, EXTENSION_POLL_MS)
-
-    this.monitorTimeout = window.setTimeout(() => {
-      this.stopPolling()
-    }, EXTENSION_MONITOR_MS)
-  }
-
-  private stopPolling() {
-    if (this.monitorInterval) {
-      clearInterval(this.monitorInterval)
-      this.monitorInterval = undefined
-    }
-
-    if (this.monitorTimeout) {
-      clearTimeout(this.monitorTimeout)
-      this.monitorTimeout = undefined
-    }
-  }
-
-  private async waitForExtension(timeoutMs = EXTENSION_WAIT_MS) {
-    const existing = getNostrExtension()
-
-    if (existing || typeof window === "undefined") {
-      return existing
-    }
-
-    return new Promise<typeof window.nostr | undefined>((resolve) => {
-      const deadline = Date.now() + timeoutMs
-      const interval = window.setInterval(() => {
-        const extension = getNostrExtension()
-
-        if (extension || Date.now() >= deadline) {
-          clearInterval(interval)
-          this.refreshExtensionAvailability()
-          resolve(extension)
-        }
-      }, EXTENSION_POLL_MS)
-    })
   }
 }
 

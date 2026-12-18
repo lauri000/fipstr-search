@@ -1,4 +1,3 @@
-import {nip19} from "nostr-tools"
 import {
   type FormEvent,
   memo,
@@ -13,6 +12,7 @@ import {
 } from "react"
 
 import ExitDetails from "./ExitDetails"
+import {groupSiteResults, PostSources, shortNpub, SiteCard} from "./OriginalPost"
 import {authService} from "./lib/authService"
 import {DEFAULT_RELAYS} from "./lib/defaultRelays"
 import {directoryService} from "./lib/directoryService"
@@ -41,45 +41,26 @@ function snippet(text: string, maxLength = 180) {
   return `${text.slice(0, maxLength).trimEnd()}...`
 }
 
-function PostSources({sources}: {sources: DirectorySearchResult["postSources"]}) {
-  const [expanded, setExpanded] = useState(false)
-  if (!sources?.length) return null
-
-  return (
-    <details className="result-card__about" onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary className="result-card__host">Source posts ({sources.length})</summary>
-      {expanded ? (
-        <ol>
-          {sources.map(({eventId, authorPubkey, createdAt, owner}) => {
-            const date = new Date(createdAt * 1000)
-            return (
-              <li key={eventId}>
-                <strong>{owner ? "Owner-signed post" : "Community mention"}</strong> ·{" "}
-                {Number.isFinite(date.getTime()) ? <time dateTime={date.toISOString()}>{date.toLocaleString()}</time> : createdAt}
-                <p className="result-card__about">Author <code>{nip19.npubEncode(authorPubkey)}</code></p>
-                <p className="result-card__about">Event ID <code>{eventId}</code></p>
-              </li>
-            )
-          })}
-        </ol>
-      ) : null}
-    </details>
-  )
-}
-
 type ResultListProps = {
-  results: DirectorySearchResult[]
+  results: ReturnType<typeof groupSiteResults>
+  watchPost: DirectoryRuntime["watchPost"]
+  isolated: boolean
   authenticated: boolean
   publishingTarget: string | null
   onReannounce: (result: DirectorySearchResult) => Promise<void>
   emptyText: string
 }
 
-const ResultList = memo(function ResultList({results, authenticated, publishingTarget, onReannounce, emptyText}: ResultListProps) {
+const ResultList = memo(function ResultList({
+  results, authenticated, publishingTarget, onReannounce, emptyText, watchPost, isolated,
+}: ResultListProps) {
   return (
     <section className="results" aria-label="Search results">
       {results.length > 0 ? (
         results.map((result) => {
+          if ("urls" in result) {
+            return <SiteCard key={result.id} site={result} watchPost={watchPost} isolated={isolated} />
+          }
           const announceLabel = result.canReannounce
             ? !authenticated
               ? "Connect to announce"
@@ -89,12 +70,7 @@ const ResultList = memo(function ResultList({results, authenticated, publishingT
             : undefined
           const endpoint = result.kind === "services" ? result.url : undefined
           const webUrl = endpoint && /^https?:\/\//i.test(endpoint) ? endpoint : undefined
-          const postCount = result.postSources?.length ?? 0
-          const sourceLabel = result.canReannounce
-            ? `${result.announcementCount} announced`
-            : postCount
-              ? `${postCount} post${postCount === 1 ? "" : "s"}`
-              : "self-advert"
+          const sourceLabel = result.canReannounce ? `${result.announcementCount} announced` : "self-advert"
 
           return (
             <article className="result-card" key={result.id}>
@@ -128,7 +104,7 @@ const ResultList = memo(function ResultList({results, authenticated, publishingT
                   ))}
                 </div>
               ) : null}
-              <PostSources sources={result.postSources} />
+              <PostSources sources={result.postSources} watchPost={watchPost} isolated={isolated} />
               {result.announcementServices ? (
                 <p className="result-card__about">Original listing to re-announce · {result.announcementServices}</p>
               ) : null}
@@ -155,14 +131,6 @@ const ResultList = memo(function ResultList({results, authenticated, publishingT
     </section>
   )
 })
-
-function shortNpub(npub?: string) {
-  if (!npub || npub.length < 18) {
-    return npub ?? ""
-  }
-
-  return `${npub.slice(0, 10)}…${npub.slice(-6)}`
-}
 
 function errorMessage(error: unknown) {
   if (error instanceof Error) {
@@ -241,6 +209,7 @@ export default function App({service = directoryService, auth = authService}: Ap
   const [kinds, setKinds] = useState<ResultKind[]>([])
   const [query, setQuery] = useState(readQueryFromLocation)
   const [relayDraft, setRelayDraft] = useState("")
+  const [expanded, setExpanded] = useState(false)
   const [savingRelays, setSavingRelays] = useState(false)
   const [publishingTarget, setPublishingTarget] = useState<string | null>(null)
   const [flashMessage, setFlashMessage] = useState<FlashMessage | null>(null)
@@ -251,9 +220,12 @@ export default function App({service = directoryService, auth = authService}: Ap
   const deferredQuery = useDeferredValue(query)
   const trimmedQuery = deferredQuery.trim()
   const results = useMemo(
-    () => view === "search" ? service.search(trimmedQuery, authSnapshot.pubkey, kinds) : [],
-    // The index changes when the directory publishes a new snapshot.
-    [service, snapshot, trimmedQuery, authSnapshot.pubkey, kinds, view],
+    // A restart replaces the index and its post subscriptions after hydration.
+    () => view === "search" && snapshot.hydrated
+      ? groupSiteResults(service.search(trimmedQuery, authSnapshot.pubkey, kinds))
+      : [],
+    // Progress reports alone do not change the local search results.
+    [service, snapshot.revision, snapshot.hydrated, trimmedQuery, authSnapshot.pubkey, kinds, view],
   )
 
   useEffect(() => {
@@ -307,6 +279,7 @@ export default function App({service = directoryService, auth = authService}: Ap
   }
 
   function handleOpenSettings() {
+    setExpanded(!!snapshot.expanded)
     setRelayDraft(snapshot.relays.join("\n"))
     setFlashMessage(null)
     setView("settings")
@@ -319,6 +292,7 @@ export default function App({service = directoryService, auth = authService}: Ap
   }
 
   function handleResetRelays() {
+    setExpanded(false)
     setRelayDraft(DEFAULT_RELAYS.join("\n"))
   }
 
@@ -376,7 +350,7 @@ export default function App({service = directoryService, auth = authService}: Ap
       .filter(Boolean)
 
     try {
-      await service.updateRelays(nextRelays)
+      await service.updateRelays(nextRelays, expanded)
       setRelayDraft(nextRelays.join("\n"))
       setFlashMessage({
         tone: "success",
@@ -434,6 +408,7 @@ export default function App({service = directoryService, auth = authService}: Ap
         <button
           aria-label={view === "settings" ? "Close settings" : "Open settings"}
           className="auth-corner__button auth-corner__button--secondary auth-corner__button--icon"
+          disabled={view === "search" && !snapshot.hydrated}
           onClick={view === "settings" ? handleCloseSettings : handleOpenSettings}
           type="button"
         >
@@ -443,10 +418,12 @@ export default function App({service = directoryService, auth = authService}: Ap
       {view === "settings" ? (
         <section className="settings-shell" aria-label="Relay settings">
           <p className="brand brand--settings">Relay Settings</p>
-          <p className="settings-copy">Choose which relays the discovery indexer should watch. Use one relay URL per line.</p>
-          {!import.meta.env.VITE_USE_LOCAL_RELAY && !import.meta.env.VITE_USE_TEST_RELAY ? (
+          <p className="settings-copy">{snapshot.isolated
+            ? "A relay override is active. All reads and publications use this relay."
+            : "Use one relay URL per line. Only these relays receive your announcements."}</p>
+          {!snapshot.isolated ? (
             <p className="status">
-              Website discovery also searches search.nos.today and relay.ditto.pub for “.fips”. Your searches stay in this browser.
+              The directory also reads relay.damus.io, nos.lol and offchain.pub. It searches search.nos.today and relay.ditto.pub for “.fips”. Your searches stay in this browser.
             </p>
           ) : null}
           <form className="settings-form" onSubmit={handleRelaySave}>
@@ -457,20 +434,33 @@ export default function App({service = directoryService, auth = authService}: Ap
               className="relay-textarea"
               id="relay-list"
               onChange={(event) => setRelayDraft(event.target.value)}
+              readOnly={snapshot.isolated}
               spellCheck={false}
               value={relayDraft}
             />
-            <div className="settings-actions">
-              <button className="settings-button settings-button--secondary" onClick={handleResetRelays} type="button">
-                Reset defaults
-              </button>
-              <button className="settings-button" disabled={savingRelays} type="submit">
-                {savingRelays ? "Saving..." : "Save relays"}
-              </button>
-            </div>
+            {!snapshot.isolated && <>
+              <label className="settings-copy">
+                <input type="checkbox" checked={expanded} onChange={(event) => setExpanded(event.target.checked)} />
+                {" "}Expand discovery to public relays
+              </label>
+              <p className="status">
+                This option uses relay monitors and publisher relay lists. Many more relays can see your IP address.
+              </p>
+              <div className="settings-actions">
+                <button className="settings-button settings-button--secondary" onClick={handleResetRelays} type="button">
+                  Reset defaults
+                </button>
+                <button className="settings-button" disabled={savingRelays} type="submit">
+                  {savingRelays ? "Saving..." : "Save relays"}
+                </button>
+              </div>
+            </>}
           </form>
-          <p className="status">Currently watching {snapshot.relayCount} relay{snapshot.relayCount === 1 ? "" : "s"}.</p>
-          {!import.meta.env.VITE_USE_TEST_RELAY && !import.meta.env.VITE_USE_LOCAL_RELAY ? (
+          {snapshot.progress && <p className="status">
+            {snapshot.progress.live} live relays
+            {snapshot.expanded && ` · ${snapshot.progress.candidates} candidates · ${snapshot.progress.checked} checked · ${snapshot.progress.responsive} responded`}
+          </p>}
+          {!snapshot.isolated ? (
             <p className="status">
               Exit discovery also checks {EXIT_RELAYS.map((relay) => new URL(relay).hostname).join(", ")}.
             </p>
@@ -520,6 +510,8 @@ export default function App({service = directoryService, auth = authService}: Ap
           {flashMessage ? <p className={`status ${flashMessage.tone === "error" ? "status--error" : "status--success"}`}>{flashMessage.text}</p> : null}
           <ResultList
             results={results}
+            watchPost={service.watchPost}
+            isolated={!!snapshot.isolated}
             authenticated={authSnapshot.status === "authenticated"}
             publishingTarget={publishingTarget}
             onReannounce={handleReannounce}

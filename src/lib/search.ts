@@ -46,18 +46,10 @@ export const SEARCH_OPTIONS = {
 
 type StoredSearchResult = SearchDocument & Pick<SearchResult, "score" | "match">
 
-export function createSearchIndex(documents: SearchDocument[] = []) {
+export function buildSearchIndex(entries: Iterable<DirectoryEntry> = []) {
   const index = new MiniSearch<SearchDocument>(SEARCH_OPTIONS)
-
-  if (documents.length > 0) {
-    index.addAll(documents)
-  }
-
+  for (const entry of entries) index.add(toSearchDocument(entry))
   return index
-}
-
-export function buildSearchIndex(entries: Iterable<DirectoryEntry>) {
-  return createSearchIndex(Array.from(entries, toSearchDocument))
 }
 
 function compareBrowse(a: StoredSearchResult, b: StoredSearchResult) {

@@ -8,8 +8,6 @@ const snapshot: DirectorySnapshot = {
   status: "Loaded 1 node from cache",
   hydrated: true,
   syncing: false,
-  nodesCount: 1,
-  relayCount: 5,
   relays: ["wss://temp.iris.to/", "wss://vault.iris.to/"],
 }
 
@@ -96,9 +94,13 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText(/relay list/i), {
       target: {value: "wss://relay.one/\nwss://relay.two/"},
     })
+    const discovery = screen.getByRole("checkbox", {name: /expand discovery/i})
+    expect(discovery).not.toBeChecked()
+    expect(screen.getByText(/your IP address/)).toBeInTheDocument()
+    fireEvent.click(discovery)
     fireEvent.submit(screen.getByRole("button", {name: "Save relays"}).closest("form")!)
 
-    expect(updateRelays).toHaveBeenCalledWith(["wss://relay.one/", "wss://relay.two/"])
+    expect(updateRelays).toHaveBeenCalledWith(["wss://relay.one/", "wss://relay.two/"], true)
   })
 
   it("shows grouped results with score, viewer state, and an explicit http npub.fips link", async () => {
@@ -197,7 +199,7 @@ describe("App", () => {
   it("keeps the result region visible while syncing and when the directory is empty", () => {
     const service = makeService()
     const loading = {...snapshot, hydrated: false, syncing: true, status: "Loading cached directory..."}
-    service.search = () => []
+    // The previous index may still have rows while its replacement is loading.
     service.getSnapshot = () => loading
     const auth = makeAuth()
     const {rerender} = render(<App auth={auth} service={service} />)
@@ -205,7 +207,8 @@ describe("App", () => {
     expect(list).toHaveTextContent(loading.status)
     expect(screen.queryByText("0 results")).not.toBeInTheDocument()
 
-    const empty = {...snapshot, nodesCount: 0}
+    const empty = {...snapshot, status: ""}
+    service.search = () => []
     service.getSnapshot = () => empty
     rerender(<App auth={auth} service={service} />)
     expect(list).toHaveTextContent("No listings yet.")

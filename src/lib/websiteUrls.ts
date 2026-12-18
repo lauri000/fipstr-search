@@ -1,5 +1,5 @@
 import {schnorr} from "@noble/curves/secp256k1.js"
-import {nip19} from "nostr-tools"
+import * as nip19 from "nostr-tools/nip19"
 
 type WebsiteUrl = {npub: string; protocol: string; port: string; path: string}
 
@@ -38,12 +38,14 @@ function isFipsIdentity(npub: string) {
   }
 }
 
-export function extractWebsiteUrls(content: string): WebsiteUrl[] {
-  const urls: WebsiteUrl[] = []
+export type WebsiteMatch = {index: number; token: string; endpoint: WebsiteUrl}
+
+export function* websiteMatches(content: string): Generator<WebsiteMatch> {
   const identities = new Map<string, boolean>()
-  for (const [token] of content.matchAll(CANDIDATE)) {
+  for (const candidate of content.matchAll(CANDIDATE)) {
+    const token = stripPunctuation(candidate[0])
     if (/[\\\x00-\x1f\x7f]/.test(token)) continue
-    const match = FIPS_URL.exec(stripPunctuation(token))
+    const match = FIPS_URL.exec(token)
     if (!match) continue
 
     const [, scheme, label, port = "", resource = ""] = match
@@ -53,7 +55,10 @@ export function extractWebsiteUrls(content: string): WebsiteUrl[] {
     if (!identities.get(npub)) continue
 
     const path = resource.startsWith("/") ? resource : `/${resource}`
-    urls.push({npub, protocol: scheme.toLowerCase(), port, path})
+    yield {index: candidate.index, token, endpoint: {npub, protocol: scheme.toLowerCase(), port, path}}
   }
-  return urls
+}
+
+export function extractWebsiteUrls(content: string): WebsiteUrl[] {
+  return Array.from(websiteMatches(content), ({endpoint}) => endpoint)
 }

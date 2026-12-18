@@ -3,12 +3,20 @@ import {generateSecretKey, getPublicKey, nip19, type Event} from "nostr-tools"
 
 import {
   announcementKey,
-  buildDirectoryNodes,
-  buildDirectoryServices,
   getNodeTitle,
   normalizeAnnouncementEvent,
 } from "./normalize"
 import {DirectoryRecords} from "./directoryRecords"
+import {DirectoryIndex} from "./directoryIndex"
+import type {AnnouncementRecord} from "./types"
+
+function buildDirectoryNodes(records: Iterable<AnnouncementRecord>) {
+  return new Map([...new DirectoryIndex([...records]).entries].filter(([, entry]) => entry.kind === "nodes"))
+}
+
+function buildDirectoryServices(records: Iterable<AnnouncementRecord>) {
+  return new Map([...new DirectoryIndex([...records]).entries].filter(([, entry]) => entry.kind === "services"))
+}
 
 function takeLatestAnnouncements(events: Event[]) {
   const records = new DirectoryRecords()
@@ -335,9 +343,9 @@ describe("service endpoints", () => {
     const expiresAt = Math.floor(Date.now() / 1000) + 60
     records.apply(makeEvent({pubkey, targetNpub, created_at: 10}))
     const post = {kind: 1, content: "http://" + targetNpub + ".fips/", tags: []}
-    records.addPost({...makeEvent({pubkey, id: hex("2"), created_at: 30}), ...post})
-    records.addPost({...makeEvent({pubkey, id: hex("3"), created_at: 20}), ...post})
-    records.addPost({
+    records.apply({...makeEvent({pubkey, id: hex("2"), created_at: 30}), ...post})
+    records.apply({...makeEvent({pubkey, id: hex("3"), created_at: 20}), ...post})
+    records.apply({
       ...makeEvent({pubkey: hex("b"), id: hex("4"), created_at: 40}), ...post,
       tags: [["expiration", String(expiresAt)]],
     })

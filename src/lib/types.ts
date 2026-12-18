@@ -34,6 +34,8 @@ export type OverlayAdvertRecord = {
   expiresAt?: number
 }
 
+export type PostDetails = {content?: string; name?: string; picture?: string}
+
 export type PostSource = {
   eventId: string
   authorPubkey: string
@@ -126,11 +128,12 @@ export type DirectorySnapshot = {
   status: string
   hydrated: boolean
   syncing: boolean
-  nodesCount: number
-  relayCount: number
   relays: string[]
   error?: string
-  lastSyncAt?: number
+  revision?: number
+  progress?: import("./discovery").Progress
+  expanded?: boolean
+  isolated?: boolean
 }
 
 export type Revision = Pick<AnnouncementRecord, "id" | "createdAt" | "eventId">
@@ -168,9 +171,10 @@ export type DirectoryRuntime = {
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => DirectorySnapshot
   search: (query: string, viewerPubkey?: string, kinds?: readonly ResultKind[]) => DirectorySearchResult[]
+  watchPost?: (source: PostSource, listener: (details: PostDetails) => void) => () => void
   start: () => () => void
   reannounce: (resultId: string, signer: PublishSigner) => Promise<void>
-  updateRelays: (relays: string[]) => Promise<void>
+  updateRelays: (relays: string[], expanded?: boolean) => Promise<void>
 }
 
 export type AuthRuntime = {
