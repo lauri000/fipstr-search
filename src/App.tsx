@@ -1,18 +1,23 @@
+import {nip19} from "nostr-tools"
 import {
-  startTransition,
-  type ChangeEvent,
   type FormEvent,
+  memo,
+  startTransition,
+  useCallback,
   useDeferredValue,
   useEffect,
   useId,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from "react"
 
+import ExitDetails from "./ExitDetails"
 import {authService} from "./lib/authService"
 import {DEFAULT_RELAYS} from "./lib/defaultRelays"
 import {directoryService} from "./lib/directoryService"
-import type {AuthRuntime, DirectoryRuntime} from "./lib/types"
+import {EXIT_RELAYS} from "./lib/exitAdvert"
+import type {AuthRuntime, DirectoryRuntime, DirectorySearchResult, ResultKind} from "./lib/types"
 
 type AppProps = {
   service?: DirectoryRuntime
@@ -25,6 +30,8 @@ type FlashMessage = {
 }
 
 const SEARCH_PARAM = "q"
+const FILTERS = ["services", "exits", "nodes"] as const
+const KIND_LABELS: Record<ResultKind, string> = {services: "Service", exits: "Exit", nodes: "Node"}
 
 function snippet(text: string, maxLength = 180) {
   if (text.length <= maxLength) {
@@ -33,6 +40,121 @@ function snippet(text: string, maxLength = 180) {
 
   return `${text.slice(0, maxLength).trimEnd()}...`
 }
+
+function PostSources({sources}: {sources: DirectorySearchResult["postSources"]}) {
+  const [expanded, setExpanded] = useState(false)
+  if (!sources?.length) return null
+
+  return (
+    <details className="result-card__about" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary className="result-card__host">Source posts ({sources.length})</summary>
+      {expanded ? (
+        <ol>
+          {sources.map(({eventId, authorPubkey, createdAt, owner}) => {
+            const date = new Date(createdAt * 1000)
+            return (
+              <li key={eventId}>
+                <strong>{owner ? "Owner-signed post" : "Community mention"}</strong> ·{" "}
+                {Number.isFinite(date.getTime()) ? <time dateTime={date.toISOString()}>{date.toLocaleString()}</time> : createdAt}
+                <p className="result-card__about">Author <code>{nip19.npubEncode(authorPubkey)}</code></p>
+                <p className="result-card__about">Event ID <code>{eventId}</code></p>
+              </li>
+            )
+          })}
+        </ol>
+      ) : null}
+    </details>
+  )
+}
+
+type ResultListProps = {
+  results: DirectorySearchResult[]
+  authenticated: boolean
+  publishingTarget: string | null
+  onReannounce: (result: DirectorySearchResult) => Promise<void>
+  emptyText: string
+}
+
+const ResultList = memo(function ResultList({results, authenticated, publishingTarget, onReannounce, emptyText}: ResultListProps) {
+  return (
+    <section className="results" aria-label="Search results">
+      {results.length > 0 ? (
+        results.map((result) => {
+          const announceLabel = result.canReannounce
+            ? !authenticated
+              ? "Connect to announce"
+              : result.announcedByViewer
+                ? "Announce again"
+                : "Re-announce"
+            : undefined
+          const endpoint = result.kind === "services" ? result.url : undefined
+          const webUrl = endpoint && /^https?:\/\//i.test(endpoint) ? endpoint : undefined
+          const postCount = result.postSources?.length ?? 0
+          const sourceLabel = result.canReannounce
+            ? `${result.announcementCount} announced`
+            : postCount
+              ? `${postCount} post${postCount === 1 ? "" : "s"}`
+              : "self-advert"
+
+          return (
+            <article className="result-card" key={result.id}>
+              <div className="result-card__header">
+                <span className="result-card__kind">{KIND_LABELS[result.kind]}</span>
+                <h2 className="result-card__title">
+                  {webUrl ? (
+                    <a className="result-card__title-link" href={webUrl} rel="noreferrer">
+                      {result.title}
+                    </a>
+                  ) : result.title}
+                </h2>
+                <p className="result-card__score">{sourceLabel}</p>
+              </div>
+              {webUrl ? (
+                <a className="result-card__host" href={webUrl} rel="noreferrer">
+                  {webUrl}
+                </a>
+              ) : (
+                <span className="result-card__host">{result.exit ? result.npub : endpoint ?? result.host}</span>
+              )}
+              {result.summary ? (
+                <p className="result-card__about">{result.exit ? result.summary : snippet(result.summary)}</p>
+              ) : null}
+              {result.badges.length > 0 ? (
+                <div className="result-card__badges" aria-label="Result metadata">
+                  {result.badges.map((badge) => (
+                    <span className="result-card__badge" key={badge}>
+                      {badge}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              <PostSources sources={result.postSources} />
+              {result.announcementServices ? (
+                <p className="result-card__about">Original listing to re-announce · {result.announcementServices}</p>
+              ) : null}
+              {result.canReannounce ? (
+                <div className="result-card__footer">
+                  {result.announcedByViewer ? <p className="result-card__viewer-badge">You announced this</p> : <span />}
+                  <button
+                    className="announce-button"
+                    disabled={publishingTarget === result.id}
+                    onClick={() => void onReannounce(result)}
+                    type="button"
+                  >
+                    {publishingTarget === result.id ? "Publishing..." : announceLabel}
+                  </button>
+                </div>
+              ) : null}
+              {result.exit ? <ExitDetails exit={result.exit} npub={result.npub} /> : null}
+            </article>
+          )
+        })
+      ) : (
+        <p className="empty-state">{emptyText}</p>
+      )}
+    </section>
+  )
+})
 
 function shortNpub(npub?: string) {
   if (!npub || npub.length < 18) {
@@ -55,19 +177,20 @@ function readQueryFromLocation() {
     return ""
   }
 
-  return new URL(window.location.href).searchParams.get(SEARCH_PARAM) ?? ""
+  const url = new URL(window.location.href)
+  const fragment = new URLSearchParams(url.hash.slice(1))
+  return fragment.get(SEARCH_PARAM) ?? url.searchParams.get(SEARCH_PARAM) ?? ""
 }
 
 function nextSearchUrl(query: string) {
   const url = new URL(window.location.href)
-  const normalizedQuery = query.trim()
-
-  if (normalizedQuery) {
-    url.searchParams.set(SEARCH_PARAM, normalizedQuery)
-  } else {
-    url.searchParams.delete(SEARCH_PARAM)
-  }
-
+  // Legacy ?q= bookmarks still work. New queries stay in the fragment so
+  // a reload or a request for a same-origin asset cannot send them.
+  url.searchParams.delete(SEARCH_PARAM)
+  const fragment = new URLSearchParams(url.hash.slice(1))
+  if (query.trim()) fragment.set(SEARCH_PARAM, query.trim())
+  else fragment.delete(SEARCH_PARAM)
+  url.hash = fragment.toString()
   return `${url.pathname}${url.search}${url.hash}`
 }
 
@@ -115,6 +238,7 @@ function LogoutIcon() {
 
 export default function App({service = directoryService, auth = authService}: AppProps) {
   const [view, setView] = useState<"search" | "settings">("search")
+  const [kinds, setKinds] = useState<ResultKind[]>([])
   const [query, setQuery] = useState(readQueryFromLocation)
   const [relayDraft, setRelayDraft] = useState("")
   const [savingRelays, setSavingRelays] = useState(false)
@@ -126,8 +250,11 @@ export default function App({service = directoryService, auth = authService}: Ap
   const authSnapshot = useSyncExternalStore(auth.subscribe, auth.getSnapshot, auth.getSnapshot)
   const deferredQuery = useDeferredValue(query)
   const trimmedQuery = deferredQuery.trim()
-  const results = trimmedQuery ? service.search(trimmedQuery, authSnapshot.pubkey) : []
-  const searchActive = view === "search" && Boolean(trimmedQuery)
+  const results = useMemo(
+    () => view === "search" ? service.search(trimmedQuery, authSnapshot.pubkey, kinds) : [],
+    // The index changes when the directory publishes a new snapshot.
+    [service, snapshot, trimmedQuery, authSnapshot.pubkey, kinds, view],
+  )
 
   useEffect(() => {
     const stop = service.start()
@@ -145,9 +272,11 @@ export default function App({service = directoryService, auth = authService}: Ap
     }
 
     window.addEventListener("popstate", handlePopState)
+    window.addEventListener("hashchange", handlePopState)
 
     return () => {
       window.removeEventListener("popstate", handlePopState)
+      window.removeEventListener("hashchange", handlePopState)
     }
   }, [])
 
@@ -160,11 +289,11 @@ export default function App({service = directoryService, auth = authService}: Ap
     }
   }, [query])
 
-  function handleChange(event: ChangeEvent<HTMLInputElement>) {
-    const nextValue = event.target.value
-
-    startTransition(() => {
-      setQuery(nextValue)
+  function toggleKind(kind: ResultKind) {
+    setKinds((current) => {
+      if (current.includes(kind)) return current.filter((value) => value !== kind)
+      const next = [...current, kind]
+      return next.length === FILTERS.length ? [] : next
     })
   }
 
@@ -198,7 +327,7 @@ export default function App({service = directoryService, auth = authService}: Ap
     setFlashMessage(null)
   }
 
-  async function handleReannounce(targetNpub: string) {
+  const handleReannounce = useCallback(async (result: DirectorySearchResult) => {
     if (authSnapshot.status !== "authenticated") {
       setFlashMessage({
         tone: "error",
@@ -217,14 +346,14 @@ export default function App({service = directoryService, auth = authService}: Ap
       return
     }
 
-    setPublishingTarget(targetNpub)
+    setPublishingTarget(result.id)
     setFlashMessage(null)
 
     try {
-      await service.reannounce(targetNpub, signer)
+      await service.reannounce(result.id, signer)
       setFlashMessage({
         tone: "success",
-        text: `Published a re-announcement for ${shortNpub(targetNpub)}.`,
+        text: `Published a re-announcement for ${shortNpub(result.npub)}.`,
       })
     } catch (error) {
       setFlashMessage({
@@ -234,7 +363,7 @@ export default function App({service = directoryService, auth = authService}: Ap
     } finally {
       setPublishingTarget(null)
     }
-  }
+  }, [auth, authSnapshot.status, service])
 
   async function handleRelaySave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -263,10 +392,15 @@ export default function App({service = directoryService, auth = authService}: Ap
     }
   }
 
-  const statusText = trimmedQuery ? `${results.length} result${results.length === 1 ? "" : "s"}` : snapshot.status
+  const loading = !snapshot.hydrated || snapshot.syncing
+  const emptyText = loading
+    ? snapshot.status
+    : !trimmedQuery && !kinds.length
+      ? "No listings yet."
+      : `No matching ${kinds.length === 1 ? kinds[0] : "results"}.`
 
   return (
-    <main className={`app ${searchActive ? "app--active" : ""}`}>
+    <main className={view === "search" ? "app app--search" : "app"}>
       <div aria-labelledby={authLabelId} className="auth-corner" role="group">
         <span className="visually-hidden" id={authLabelId}>
           Extension login
@@ -310,6 +444,11 @@ export default function App({service = directoryService, auth = authService}: Ap
         <section className="settings-shell" aria-label="Relay settings">
           <p className="brand brand--settings">Relay Settings</p>
           <p className="settings-copy">Choose which relays the discovery indexer should watch. Use one relay URL per line.</p>
+          {!import.meta.env.VITE_USE_LOCAL_RELAY && !import.meta.env.VITE_USE_TEST_RELAY ? (
+            <p className="status">
+              Website discovery also searches search.nos.today and relay.ditto.pub for “.fips”. Your searches stay in this browser.
+            </p>
+          ) : null}
           <form className="settings-form" onSubmit={handleRelaySave}>
             <label className="visually-hidden" htmlFor="relay-list">
               Relay list
@@ -331,96 +470,62 @@ export default function App({service = directoryService, auth = authService}: Ap
             </div>
           </form>
           <p className="status">Currently watching {snapshot.relayCount} relay{snapshot.relayCount === 1 ? "" : "s"}.</p>
+          {!import.meta.env.VITE_USE_TEST_RELAY && !import.meta.env.VITE_USE_LOCAL_RELAY ? (
+            <p className="status">
+              Exit discovery also checks {EXIT_RELAYS.map((relay) => new URL(relay).hostname).join(", ")}.
+            </p>
+          ) : null}
           {snapshot.error ? <p className="status status--error">{snapshot.error}</p> : null}
           {authSnapshot.error ? <p className="status status--error">{authSnapshot.error}</p> : null}
           {flashMessage ? <p className={`status ${flashMessage.tone === "error" ? "status--error" : "status--success"}`}>{flashMessage.text}</p> : null}
         </section>
       ) : (
-        <>
-          <section className="search-shell" aria-label="Search FIPS nodes">
-            <p className="brand brand--wordmark">
-              <img alt="" aria-hidden="true" className="brand__mark" src="/fipstr-mark.svg" />
-              <span className="brand__label">fipstr</span>
-              <span className="brand__pill">search</span>
+        <section className="search-shell" aria-label="Search FIPS services, exits and nodes">
+          <p className="brand brand--wordmark">
+            <img alt="" aria-hidden="true" className="brand__mark" src="/fipstr-mark.svg" />
+            <span className="brand__label">fipstr</span>
+            <span className="brand__pill">search</span>
+          </p>
+          <form className="search-form" onSubmit={handleSearchSubmit} role="search">
+            <label className="visually-hidden" htmlFor="node-search">
+              Search FIPS discovery announcements
+            </label>
+            <input
+              id="node-search"
+              autoComplete="off"
+              autoFocus
+              className="search-input"
+              spellCheck={false}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search FIPS listings"
+              type="search"
+              value={query}
+            />
+          </form>
+          <div className="filter-row">
+            <div aria-label="Filter results" className="result-filters" role="group">
+              <button aria-pressed={!kinds.length} onClick={() => setKinds([])} type="button">All</button>
+              {FILTERS.map((kind) => (
+                <button aria-pressed={kinds.includes(kind)} key={kind} onClick={() => toggleKind(kind)} type="button">
+                  {KIND_LABELS[kind]}s
+                </button>
+              ))}
+            </div>
+            <p aria-live="polite" className="status result-count">
+              {loading && !results.length ? "" : `${results.length} result${results.length === 1 ? "" : "s"}`}
             </p>
-            <form action="/" className="search-form" method="get" onSubmit={handleSearchSubmit} role="search">
-              <label className="visually-hidden" htmlFor="node-search">
-                Search FIPS discovery announcements
-              </label>
-              <input
-                id="node-search"
-                autoComplete="off"
-                autoFocus
-                className="search-input"
-                name={SEARCH_PARAM}
-                onChange={handleChange}
-                placeholder="Search by alias, service, transport, or npub"
-                type="search"
-                value={query}
-              />
-            </form>
-            <p className="status">{statusText}</p>
-            {snapshot.error ? <p className="status status--error">{snapshot.error}</p> : null}
-            {authSnapshot.error ? <p className="status status--error">{authSnapshot.error}</p> : null}
-            {flashMessage ? <p className={`status ${flashMessage.tone === "error" ? "status--error" : "status--success"}`}>{flashMessage.text}</p> : null}
-          </section>
-
-          {trimmedQuery ? (
-            <section className="results" aria-label="Search results">
-              {results.length > 0 ? (
-                results.map((result) => {
-                  const announceLabel = result.canReannounce
-                    ? authSnapshot.status !== "authenticated"
-                      ? "Connect to announce"
-                      : result.announcedByViewer
-                        ? "Announce again"
-                        : "Re-announce"
-                    : undefined
-                  const sourceLabel = result.canReannounce ? `${result.announcementCount} announced` : "self-advert"
-
-                  return (
-                    <article className="result-card" key={result.id}>
-                      <div className="result-card__header">
-                        <a className="result-card__host" href={result.url}>
-                          {result.host}
-                        </a>
-                        <p className="result-card__score">{sourceLabel}</p>
-                      </div>
-                      <a className="result-card__title-link" href={result.url}>
-                        <h2 className="result-card__title">{result.title}</h2>
-                      </a>
-                      {result.summary ? <p className="result-card__about">{snippet(result.summary)}</p> : null}
-                      {result.badges.length > 0 ? (
-                        <div className="result-card__badges" aria-label="Result metadata">
-                          {result.badges.map((badge) => (
-                            <span className="result-card__badge" key={badge}>
-                              {badge}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                      {result.canReannounce ? (
-                        <div className="result-card__footer">
-                          {result.announcedByViewer ? <p className="result-card__viewer-badge">You announced this</p> : <span />}
-                          <button
-                            className="announce-button"
-                            disabled={publishingTarget === result.npub}
-                            onClick={() => void handleReannounce(result.npub)}
-                            type="button"
-                          >
-                            {publishingTarget === result.npub ? "Publishing..." : announceLabel}
-                          </button>
-                        </div>
-                      ) : null}
-                    </article>
-                  )
-                })
-              ) : (
-                <p className="empty-state">No matching node announcements.</p>
-              )}
-            </section>
-          ) : null}
-        </>
+          </div>
+          {snapshot.error ? <p className="status status--error">{snapshot.error}</p> : null}
+          {authSnapshot.error ? <p className="status status--error">{authSnapshot.error}</p> : null}
+          {flashMessage ? <p className={`status ${flashMessage.tone === "error" ? "status--error" : "status--success"}`}>{flashMessage.text}</p> : null}
+          <ResultList
+            results={results}
+            authenticated={authSnapshot.status === "authenticated"}
+            publishingTarget={publishingTarget}
+            onReannounce={handleReannounce}
+            emptyText={emptyText}
+          />
+        </section>
       )}
     </main>
   )

@@ -1,17 +1,19 @@
-import {SimplePool, verifyEvent, type Event, type Filter} from "nostr-tools"
+import {SimplePool, matchFilter, verifyEvent, type Event, type Filter} from "nostr-tools"
 
 import {loadDirectoryState, saveDirectoryState, saveRelaySettings} from "./db"
 import {DEFAULT_RELAYS} from "./defaultRelays"
-import {applyAnnouncementEvent, buildDirectoryNodes, normalizeCachedAnnouncementRecord, takeLatestAnnouncements} from "./normalize"
+import {EXIT_KIND, EXIT_RELAYS} from "./exitAdvert"
+import {DirectoryRecords} from "./directoryRecords"
+import {buildDirectoryNodes, buildDirectoryServices} from "./normalize"
 import {buildSearchIndex, searchDirectory} from "./search"
 import {
   DISCOVERY_KIND,
-  type AnnouncementRecord,
-  type DirectoryNodeRecord,
+  type DirectoryEntry,
   type DirectoryRuntime,
   type DirectorySearchResult,
   type DirectorySnapshot,
   type PublishSigner,
+  type ResultKind,
   type SyncState,
 } from "./types"
 
@@ -24,8 +26,26 @@ type SubCloser = {
 
 type RelayPool = Pick<SimplePool, "destroy" | "publish" | "querySync" | "subscribe">
 
-const DISCOVERY_FILTER: Filter = {
-  kinds: [DISCOVERY_KIND],
+type DiscoveryFeed = {label: string; relays: string[]; filter: Filter; queryOnly?: boolean}
+
+const SEARCH_RELAYS = ["wss://search.nos.today/", "wss://relay.ditto.pub/"]
+
+function discoveryFeeds(relays: string[]): DiscoveryFeed[] {
+  return [
+    {
+      label: "fips-post-search",
+      relays: import.meta.env.VITE_USE_LOCAL_RELAY || import.meta.env.VITE_USE_TEST_RELAY ? relays : SEARCH_RELAYS,
+      filter: {kinds: [1], search: ".fips", limit: 500},
+      queryOnly: true,
+    },
+    {label: "fips-posts", relays, filter: {kinds: [1], "#t": ["fips"], limit: 500}},
+    {label: "fips-discovery", relays, filter: {kinds: [DISCOVERY_KIND]}},
+    {
+      label: "fips-exit",
+      relays: import.meta.env.VITE_USE_LOCAL_RELAY || import.meta.env.VITE_USE_TEST_RELAY ? relays : EXIT_RELAYS,
+      filter: {kinds: [EXIT_KIND], "#d": ["fips-exit"]},
+    },
+  ]
 }
 
 function normalizeRelays(relays: string[]) {
@@ -66,11 +86,14 @@ export class DirectoryService implements DirectoryRuntime {
   private readonly pool: RelayPool
   private readonly listeners = new Set<() => void>()
 
-  private announcements = new Map<string, AnnouncementRecord>()
-  private nodes = new Map<string, DirectoryNodeRecord>()
-  private searchIndex = buildSearchIndex([])
+  private records = new DirectoryRecords()
+  private nodes = new Map<string, DirectoryEntry>()
+  private services = new Map<string, DirectoryEntry>()
+  private index = buildSearchIndex([])
 
-  private discoverySubscription?: SubCloser
+  private subscriptions: SubCloser[] = []
+  private generation = 0
+  private expiryTimer?: ReturnType<typeof setTimeout>
   private persistTimer?: ReturnType<typeof setTimeout>
   private pendingLastSyncAt?: number
   private started = false
@@ -100,11 +123,14 @@ export class DirectoryService implements DirectoryRuntime {
 
   getSnapshot = () => this.state
 
-  search = (query: string, viewerPubkey?: string): DirectorySearchResult[] => {
-    return searchDirectory(this.searchIndex, query).map((result) => ({
-      ...result,
-      announcedByViewer: viewerPubkey ? this.nodes.get(result.npub)?.announcerPubkeys.includes(viewerPubkey) ?? false : false,
-    }))
+  search = (query: string, viewerPubkey?: string, kinds?: readonly ResultKind[]): DirectorySearchResult[] => {
+    return searchDirectory(this.index, query, kinds).map(({sourceCount, lastSeenAt, ...result}) => {
+      const entries = result.kind === "nodes" ? this.nodes : this.services
+      return {
+        ...result,
+        announcedByViewer: viewerPubkey ? entries.get(result.id)?.announcerPubkeys.includes(viewerPubkey) ?? false : false,
+      }
+    })
   }
 
   start = () => {
@@ -113,20 +139,20 @@ export class DirectoryService implements DirectoryRuntime {
     }
 
     this.started = true
-    void this.bootstrap()
+    void this.bootstrap(++this.generation)
 
     return this.stop
   }
 
-  reannounce = async (targetNpub: string, signer: PublishSigner) => {
-    const node = this.nodes.get(targetNpub)
+  reannounce = async (resultId: string, signer: PublishSigner) => {
+    const node = this.services.get(resultId) ?? this.nodes.get(resultId)
 
     if (!node) {
       throw new Error("This node is not currently available for re-announcement.")
     }
 
     if (!node.canReannounce) {
-      throw new Error("Machine-authored overlay adverts cannot be re-announced.")
+      throw new Error("Only human directory entries can be re-announced.")
     }
 
     const signedEvent = await signer.signEvent({
@@ -156,7 +182,7 @@ export class DirectoryService implements DirectoryRuntime {
       throw new Error(firstFailure?.status === "rejected" ? errorMessage(firstFailure.reason) : "Failed to publish announcement.")
     }
 
-    await this.handleIncomingEvent(signedEvent)
+    this.handleIncomingEvent(signedEvent)
   }
 
   updateRelays = async (relays: string[]) => {
@@ -195,14 +221,14 @@ export class DirectoryService implements DirectoryRuntime {
     }
 
     this.started = false
-
+    this.generation++
+    clearTimeout(this.expiryTimer)
     if (this.persistTimer) {
       clearTimeout(this.persistTimer)
       this.persistTimer = undefined
+      void this.persistCurrentState(this.pendingLastSyncAt ?? Date.now())
     }
-
-    this.discoverySubscription?.close("app stopped")
-    this.discoverySubscription = undefined
+    this.closeSubscriptions()
     this.pool.destroy()
   }
 
@@ -218,35 +244,20 @@ export class DirectoryService implements DirectoryRuntime {
   }
 
   private getLiveStatusMessage() {
-    if (this.nodes.size === 0) {
-      return `Watching ${this.relays.length} relays for discovery announcements`
-    }
-
-    return `Watching ${this.relays.length} relays, indexed ${formatNodeCount(this.nodes.size)}`
+    let exits = 0
+    for (const entry of this.services.values()) if (entry.kind === "exits") exits++
+    const count = this.services.size - exits
+    return `Watching ${this.relays.length} relays · ${count} service${count === 1 ? "" : "s"} · ${exits} exit${exits === 1 ? "" : "s"} · ${formatNodeCount(this.nodes.size)}`
   }
 
-  private async bootstrap() {
-    await this.hydrateFromCache()
-
-    if (!this.started) {
-      return
-    }
-
-    await this.refreshRelaySubscriptions()
-  }
-
-  private async hydrateFromCache() {
+  private async bootstrap(generation: number) {
     const {announcements, syncState, relays} = await loadDirectoryState()
+    if (generation !== this.generation) return
 
-    this.relays = relays && relays.length > 0 ? normalizeRelays(relays) : normalizeRelays(DEFAULT_RELAYS)
-
-    this.announcements = new Map(
-      announcements
-        .map(normalizeCachedAnnouncementRecord)
-        .filter((announcement): announcement is AnnouncementRecord => Boolean(announcement))
-        .map((announcement) => [announcement.id, announcement]),
-    )
+    if (relays?.length) this.relays = normalizeRelays(relays)
+    this.records = new DirectoryRecords(announcements, syncState?.removed)
     this.rebuildNodesAndIndex()
+    if (this.records.active.size < announcements.length) this.schedulePersist(syncState?.lastSyncAt ?? Date.now())
 
     this.setState({
       hydrated: true,
@@ -259,109 +270,84 @@ export class DirectoryService implements DirectoryRuntime {
       status:
         this.nodes.size > 0 ? `Loaded ${formatNodeCount(this.nodes.size)} from cache` : "No cached node announcements yet",
     })
+    await this.refreshRelaySubscriptions()
+  }
+
+  private closeSubscriptions() {
+    for (const subscription of this.subscriptions) subscription.close("directory refresh")
+    this.subscriptions = []
   }
 
   private async refreshRelaySubscriptions() {
-    try {
-      await this.performInitialSync()
-    } catch (error) {
-      this.setState({
-        syncing: false,
-        error: errorMessage(error),
-        relayCount: this.relays.length,
-        relays: [...this.relays],
-        status:
-          this.nodes.size > 0
-            ? `Using ${formatNodeCount(this.nodes.size)} from cache while relay sync failed`
-            : "Relay sync failed. Waiting for live updates",
-      })
-      return
-    }
+    const generation = ++this.generation
+    this.closeSubscriptions()
+    this.setState({syncing: true, error: undefined, status: "Syncing discovery announcements..."})
 
-    if (!this.started) {
-      return
-    }
+    const feeds = discoveryFeeds(this.relays)
+    const batches = await Promise.allSettled(feeds.map(({relays, filter}) =>
+      this.pool.querySync(relays, filter, {maxWait: SYNC_MAX_WAIT_MS}),
+    ))
+    if (generation !== this.generation) return
 
-    this.startLiveSubscriptions()
+    // A partial or empty relay response should not erase the local cache.
+    const errors: string[] = []
+    batches.forEach((batch, index) => {
+      if (batch.status === "rejected") {
+        errors.push(errorMessage(batch.reason))
+        return
+      }
+      const {relays, filter, label} = feeds[index]
+      for (const event of batch.value) {
+        if (matchFilter(filter, event)) this.ingest(event)
+      }
+      if (feeds[index].queryOnly) return
+      this.subscriptions.push(this.pool.subscribe(relays, filter, {
+        label,
+        onevent: (event) => {
+          if (generation === this.generation && matchFilter(filter, event)) this.handleIncomingEvent(event)
+        },
+      }))
+    })
+
+    const offline = errors.length === feeds.length
+    if (!offline) this.refreshResults()
     this.setState({
       syncing: false,
-      relayCount: this.relays.length,
-      relays: [...this.relays],
-      status: this.getLiveStatusMessage(),
+      error: [...new Set(errors)].join(" · ") || undefined,
+      status: offline ? "Relay sync failed. Showing the cached directory." : this.getLiveStatusMessage(),
     })
   }
 
-  private async performInitialSync() {
-    this.setState({
-      syncing: true,
-      error: undefined,
-      relayCount: this.relays.length,
-      relays: [...this.relays],
-      status: "Syncing discovery announcements...",
-    })
+  private ingest(event: Event) {
+    if (!verifyEvent(event)) return false
+    return event.kind === 1 ? this.records.addPost(event) : this.records.apply(event)
+  }
 
-    const events = await this.queryEvents(DISCOVERY_FILTER)
+  private handleIncomingEvent(event: Event) {
+    if (!this.started || !this.ingest(event)) return
+    this.refreshResults()
+  }
 
-    this.announcements = takeLatestAnnouncements(events)
+  private refreshResults() {
     this.rebuildNodesAndIndex()
-
-    const syncedAt = Date.now()
-    this.schedulePersist(syncedAt)
-
-    this.setState({
-      syncing: false,
-      nodesCount: this.nodes.size,
-      relayCount: this.relays.length,
-      relays: [...this.relays],
-      lastSyncAt: syncedAt,
-      status: this.nodes.size > 0 ? `Indexed ${formatNodeCount(this.nodes.size)}` : "No discovery announcements found yet",
-    })
-  }
-
-  private async queryEvents(filter: Filter) {
-    return this.pool.querySync(this.relays, filter, {maxWait: SYNC_MAX_WAIT_MS})
-  }
-
-  private startLiveSubscriptions() {
-    this.discoverySubscription?.close("refresh discovery subscription")
-    this.discoverySubscription = this.pool.subscribe(this.relays, DISCOVERY_FILTER, {
-      label: "fips-discovery",
-      onevent: (event) => {
-        void this.handleIncomingEvent(event)
-      },
-    })
-  }
-
-  private async handleIncomingEvent(event: Event) {
-    if (!this.started || event.kind !== DISCOVERY_KIND) {
-      return
-    }
-
-    const nextAnnouncements = new Map(this.announcements)
-    const changed = applyAnnouncementEvent(nextAnnouncements, event)
-
-    if (!changed) {
-      return
-    }
-
-    this.announcements = nextAnnouncements
-    this.rebuildNodesAndIndex()
-
-    const syncedAt = Date.now()
-    this.schedulePersist(syncedAt)
-    this.setState({
-      nodesCount: this.nodes.size,
-      relayCount: this.relays.length,
-      relays: [...this.relays],
-      lastSyncAt: syncedAt,
-      error: undefined,
-      status: this.getLiveStatusMessage(),
-    })
+    const lastSyncAt = Date.now()
+    this.schedulePersist(lastSyncAt)
+    this.setState({nodesCount: this.nodes.size, lastSyncAt, status: this.getLiveStatusMessage()})
   }
 
   private rebuildNodesAndIndex() {
-    this.nodes = buildDirectoryNodes(this.announcements.values())
-    this.searchIndex = buildSearchIndex(this.nodes.values())
+    this.records.expire()
+    this.nodes = buildDirectoryNodes(this.records.active.values())
+    this.services = buildDirectoryServices(this.records.active.values())
+    // A single corpus keeps MiniSearch's relevance scores comparable across kinds.
+    this.index = buildSearchIndex([...this.services.values(), ...this.nodes.values()])
+
+    clearTimeout(this.expiryTimer)
+    const next = this.records.nextExpiration()
+    if (Number.isFinite(next)) {
+      // Browser timers wrap past 2^31-1 ms. Wake and re-check long lifetimes.
+      this.expiryTimer = setTimeout(() => this.refreshResults(), Math.min(next * 1000 - Date.now(), 2_147_483_647))
+    }
   }
 
   private schedulePersist(lastSyncAt: number) {
@@ -382,10 +368,11 @@ export class DirectoryService implements DirectoryRuntime {
   private async persistCurrentState(lastSyncAt: number) {
     const syncState: SyncState = {
       lastSyncAt,
+      removed: [...this.records.removed.values()],
     }
 
     await saveDirectoryState(
-      Array.from(this.announcements.values()),
+      Array.from(this.records.active.values()),
       syncState,
     )
   }

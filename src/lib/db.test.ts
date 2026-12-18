@@ -29,7 +29,6 @@ function announcement(overrides: Partial<AnnouncementRecord> = {}): Announcement
         ["alias", "Cached Relay"],
         ["service", "http", "80"],
       ],
-    url: overrides.url ?? `http://${targetNpub}.fips/`,
   }
 }
 

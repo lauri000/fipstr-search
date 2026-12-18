@@ -1,12 +1,16 @@
 import {describe, expect, it} from "vitest"
 
 import {buildSearchIndex, searchDirectory} from "./search"
-import type {DirectoryNodeRecord} from "./types"
+import type {DirectoryEntry} from "./types"
 
-function node(overrides: Partial<DirectoryNodeRecord> = {}): DirectoryNodeRecord {
+function node(overrides: Partial<DirectoryEntry> = {}): DirectoryEntry {
   const npub = overrides.npub ?? "npub1alpharelaysample0000000000000000000000000000000000000000000"
 
   return {
+    kind: "nodes",
+    sourceCount: overrides.announcementCount ?? 2,
+    lastSeenAt: 100,
+    id: npub,
     npub,
     alias: overrides.alias ?? "Alpha Relay",
     summary: overrides.summary ?? "Services: http:80 · Transports: udp 172.20.0.10:2121",
@@ -22,7 +26,6 @@ function node(overrides: Partial<DirectoryNodeRecord> = {}): DirectoryNodeRecord
         ["service", "http", "80"],
       ],
     content: overrides.content ?? "",
-    url: overrides.url ?? `http://${npub}.fips/`,
     announcementCount: overrides.announcementCount ?? 2,
     announcerPubkeys: overrides.announcerPubkeys ?? ["a".repeat(64), "b".repeat(64)],
     canonicalAnnouncementId: overrides.canonicalAnnouncementId ?? `${"a".repeat(64)}:${npub}`,
@@ -32,7 +35,7 @@ function node(overrides: Partial<DirectoryNodeRecord> = {}): DirectoryNodeRecord
     hasOverlayAdvert: overrides.hasOverlayAdvert ?? false,
     canReannounce: overrides.canReannounce ?? true,
     badges: overrides.badges ?? ["announcement"],
-    overlay: overrides.overlay,
+    ...overrides,
   }
 }
 
@@ -83,31 +86,46 @@ describe("search index", () => {
     expect(searchDirectory(index, overlayNode.npub)).toHaveLength(1)
   })
 
-  it("sorts grouped rows by announcement count before text score", () => {
-    const lowScoreHighCount = node({
-      npub: "npub1highcount00000000000000000000000000000000000000000000000",
-      alias: "Ubrrr",
-      announcementCount: 4,
-      summary: "Services: ubrrr:80",
-    })
-    const highScoreLowCount = node({
-      npub: "npub1lowcount000000000000000000000000000000000000000000000000",
-      alias: "Ubrrr deluxe",
-      announcementCount: 2,
-      summary: "Services: ubrrr:80 · Transports: udp 172.20.0.50:2121",
-    })
+  it("ranks exact names and then text relevance above popularity across kinds", () => {
+    const exact = node({id: "exact", alias: "Library", sourceCount: 1})
+    const name = node({id: "name", kind: "exits", alias: "Library North", sourceCount: 2})
+    const summary = node({id: "summary", kind: "services", alias: "Popular", summary: "Library", sourceCount: 100})
+    const index = buildSearchIndex([summary, name, exact])
 
-    const index = buildSearchIndex([highScoreLowCount, lowScoreHighCount])
-    const results = searchDirectory(index, "ubrrr")
-
-    expect(results[0]?.npub).toBe(lowScoreHighCount.npub)
-    expect(results[1]?.npub).toBe(highScoreLowCount.npub)
+    expect(searchDirectory(index, "  LIBRARY ").map(({id}) => id)).toEqual(["exact", "name", "summary"])
+    expect(searchDirectory(index, "Library", ["services", "exits"]).map(({id}) => id)).toEqual(["name", "summary"])
   })
 
-  it("returns no results for blank queries", () => {
-    const index = buildSearchIndex([node()])
+  it("prefers an advertised transport over a rare URL path that mentions it", () => {
+    const path = node({
+      id: "page", kind: "services", alias: "HTTP service", url: "http://example.fips/git/udp_client",
+      services: [{name: "http", protocol: "http", port: "80", path: "/git/udp_client"}],
+      transports: [], summary: "",
+    })
+    const nodes = Array.from({length: 12}, (_, i) => node({id: `node-${i}`}))
+    const index = buildSearchIndex([path, ...nodes])
 
-    expect(searchDirectory(index, "")).toEqual([])
-    expect(searchDirectory(index, "   ")).toEqual([])
+    const matches = searchDirectory(index, "UDP")
+    expect(matches).toHaveLength(13)
+    expect(matches.at(-1)?.id).toBe("page")
+    expect(searchDirectory(index, path.url!)[0].id).toBe("page")
+  })
+
+  it("browses services and exits before nodes by source count, event time, title and ID", () => {
+    const entries = [
+      node({id: "node", kind: "nodes", sourceCount: 50, lastSeenAt: 1_000}),
+      node({id: "recent", kind: "exits", sourceCount: 1, lastSeenAt: 200}),
+      node({id: "strong", kind: "services", sourceCount: 2, lastSeenAt: 1}),
+      node({id: "b", kind: "services", sourceCount: 1, alias: "Book"}),
+      node({id: "a", kind: "exits", sourceCount: 1, alias: "Book"}),
+      node({id: "z", kind: "services", sourceCount: 1, alias: "Audio"}),
+    ]
+    const expected = ["strong", "recent", "z", "a", "b", "node"]
+    for (const items of [entries, [...entries].reverse()]) {
+      const index = buildSearchIndex(items)
+      expect(searchDirectory(index, "").map(({id}) => id)).toEqual(expected)
+      expect(searchDirectory(index, "   ", []).map(({id}) => id)).toEqual(expected)
+      expect(searchDirectory(index, "", ["exits", "nodes", "exits"]).map(({id}) => id)).toEqual(["recent", "a", "node"])
+    }
   })
 })

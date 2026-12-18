@@ -1,11 +1,14 @@
-import MiniSearch, {type Options} from "minisearch"
+import MiniSearch, {type Options, type SearchResult} from "minisearch"
 
-import type {DirectoryNodeRecord, SearchDocument} from "./types"
+import type {DirectoryEntry, ResultKind, SearchDocument} from "./types"
 import {toSearchDocument} from "./normalize"
 
 export const SEARCH_OPTIONS = {
-  fields: ["title", "alias", "summary", "services", "transports", "npub", "overlayEndpoints", "overlayRelays", "capabilities", "protocol"],
+  fields: ["title", "alias", "summary", "services", "url", "transports", "npub", "overlayEndpoints", "overlayRelays", "capabilities", "protocol"],
   storeFields: [
+    "kind",
+    "sourceCount",
+    "lastSeenAt",
     "title",
     "alias",
     "summary",
@@ -15,11 +18,14 @@ export const SEARCH_OPTIONS = {
     "host",
     "url",
     "announcementCount",
+    "exit",
     "overlayEndpoints",
     "overlayRelays",
     "capabilities",
     "protocol",
     "canReannounce",
+    "announcementServices",
+    "postSources",
     "badges",
   ],
   searchOptions: {
@@ -38,9 +44,7 @@ export const SEARCH_OPTIONS = {
   },
 } satisfies Options<SearchDocument>
 
-type StoredSearchResult = SearchDocument & {
-  score: number
-}
+type StoredSearchResult = SearchDocument & Pick<SearchResult, "score" | "match">
 
 export function createSearchIndex(documents: SearchDocument[] = []) {
   const index = new MiniSearch<SearchDocument>(SEARCH_OPTIONS)
@@ -52,50 +56,47 @@ export function createSearchIndex(documents: SearchDocument[] = []) {
   return index
 }
 
-export function buildSearchIndex(nodes: Iterable<DirectoryNodeRecord>) {
-  return createSearchIndex(Array.from(nodes, toSearchDocument))
+export function buildSearchIndex(entries: Iterable<DirectoryEntry>) {
+  return createSearchIndex(Array.from(entries, toSearchDocument))
 }
 
-function sortResults(a: StoredSearchResult, b: StoredSearchResult) {
-  if (a.announcementCount !== b.announcementCount) {
-    return b.announcementCount - a.announcementCount
-  }
-
-  if (a.score !== b.score) {
-    return b.score - a.score
-  }
-
-  const titleCompare = a.title.localeCompare(b.title)
-
-  if (titleCompare !== 0) {
-    return titleCompare
-  }
-
-  return a.npub.localeCompare(b.npub)
+function compareBrowse(a: StoredSearchResult, b: StoredSearchResult) {
+  // Put usable services and exits together before node records. Recency breaks
+  // ties between entries with the same number of independent signing keys.
+  return Number(a.kind === "nodes") - Number(b.kind === "nodes")
+    || b.sourceCount - a.sourceCount
+    || b.lastSeenAt - a.lastSeenAt
+    || a.title.localeCompare(b.title, "en")
+    || a.id.localeCompare(b.id, "en")
 }
 
-export function searchDirectory(index: MiniSearch<SearchDocument>, query: string) {
+const directFields = new Set(["title", "alias", "protocol", "transports", "overlayEndpoints", "capabilities"])
+
+function matchPriority(result: StoredSearchResult, query: string) {
+  if (
+    result.title.toLowerCase() === query || result.npub === query
+    || result.host === query || result.url?.toLowerCase() === query
+  ) return 2
+
+  // A common transport like UDP can score lower than a rare mention in a URL path.
+  const fields = result.match[query]
+  return Array.isArray(fields) && fields.some((field) => directFields.has(field)) ? 1 : 0
+}
+
+export function searchDirectory(index: MiniSearch<SearchDocument>, query: string, kinds: readonly ResultKind[] = []) {
   const trimmed = query.trim()
-
-  if (!trimmed) {
-    return []
-  }
-
-  const rawResults = index.search(trimmed, {
+  const results = index.search(trimmed || MiniSearch.wildcard, {
+    filter: kinds.length ? (result) => kinds.includes(result.kind) : undefined,
     prefix: trimmed.length >= 2,
     fuzzy: trimmed.length > 3 ? 0.2 : false,
-    boost: {
-      title: 4,
-      alias: 4,
-      services: 3,
-      npub: 2,
-      transports: 2,
-      overlayEndpoints: 2,
-      capabilities: 2,
-      overlayRelays: 1,
-      protocol: 1,
-    },
-  })
+  }) as unknown as StoredSearchResult[]
 
-  return (rawResults as unknown as StoredSearchResult[]).sort(sortResults)
+  if (!trimmed) return results.sort(compareBrowse)
+
+  const normalized = trimmed.toLowerCase()
+  return results.sort((a, b) =>
+    matchPriority(b, normalized) - matchPriority(a, normalized)
+    || b.score - a.score
+    || compareBrowse(a, b),
+  )
 }

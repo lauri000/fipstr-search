@@ -1,8 +1,11 @@
 import type {Event} from "nostr-tools"
+import type {ExitAdvert} from "./exitAdvert"
 
 export const DISCOVERY_KIND = 37_195
 
-export type DirectoryRecordSource = "announcement" | "overlay"
+export type ResultKind = "services" | "exits" | "nodes"
+
+export type DirectoryRecordSource = "announcement" | "overlay" | "exit"
 
 export type DiscoveryTransport = {
   protocol: string
@@ -12,7 +15,9 @@ export type DiscoveryTransport = {
 
 export type DiscoveryService = {
   name: string
+  protocol?: string
   port: string
+  path?: string
 }
 
 export type OverlayEndpoint = {
@@ -29,9 +34,16 @@ export type OverlayAdvertRecord = {
   expiresAt?: number
 }
 
+export type PostSource = {
+  eventId: string
+  authorPubkey: string
+  createdAt: number
+  owner: boolean
+}
+
 export type AnnouncementRecord = {
   id: string
-  source: DirectoryRecordSource
+  source: DirectoryRecordSource | "post"
   authorPubkey: string
   authorNpub: string
   targetNpub: string
@@ -44,11 +56,19 @@ export type AnnouncementRecord = {
   transports: DiscoveryTransport[]
   services: DiscoveryService[]
   tags: string[][]
-  url: string
+  expiresAt?: number
+  exit?: ExitAdvert
   overlay?: OverlayAdvertRecord
 }
 
-export type DirectoryNodeRecord = {
+type Evidence = {
+  sourceCount: number
+  lastSeenAt: number
+}
+
+export type DirectoryEntry = Evidence & {
+  id: string
+  kind: ResultKind
   npub: string
   alias?: string
   summary: string
@@ -56,7 +76,7 @@ export type DirectoryNodeRecord = {
   services: DiscoveryService[]
   tags: string[][]
   content: string
-  url: string
+  url?: string
   announcementCount: number
   announcerPubkeys: string[]
   canonicalAnnouncementId: string
@@ -65,12 +85,16 @@ export type DirectoryNodeRecord = {
   hasAnnouncement: boolean
   hasOverlayAdvert: boolean
   canReannounce: boolean
+  postSources?: PostSource[]
+  announcementServices?: string
   badges: string[]
+  exit?: ExitAdvert
   overlay?: OverlayAdvertRecord
 }
 
-export type SearchDocument = {
+type ResultFields = {
   id: string
+  kind: ResultKind
   title: string
   alias: string
   summary: string
@@ -78,17 +102,22 @@ export type SearchDocument = {
   transports: string
   npub: string
   host: string
-  url: string
+  url?: string
   announcementCount: number
+  exit?: ExitAdvert
   overlayEndpoints: string
   overlayRelays: string
   capabilities: string
   protocol: string
   canReannounce: boolean
+  postSources?: PostSource[]
+  announcementServices?: string
   badges: string[]
 }
 
-export type DirectorySearchResult = SearchDocument & {
+export type SearchDocument = ResultFields & Evidence
+
+export type DirectorySearchResult = ResultFields & {
   score?: number
   announcedByViewer: boolean
 }
@@ -104,7 +133,10 @@ export type DirectorySnapshot = {
   lastSyncAt?: number
 }
 
+export type Revision = Pick<AnnouncementRecord, "id" | "createdAt" | "eventId">
+
 export type SyncState = {
+  removed?: Revision[]
   lastSyncAt?: number
 }
 
@@ -135,9 +167,9 @@ export type AuthSnapshot = {
 export type DirectoryRuntime = {
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => DirectorySnapshot
-  search: (query: string, viewerPubkey?: string) => DirectorySearchResult[]
+  search: (query: string, viewerPubkey?: string, kinds?: readonly ResultKind[]) => DirectorySearchResult[]
   start: () => () => void
-  reannounce: (targetNpub: string, signer: PublishSigner) => Promise<void>
+  reannounce: (resultId: string, signer: PublishSigner) => Promise<void>
   updateRelays: (relays: string[]) => Promise<void>
 }
 

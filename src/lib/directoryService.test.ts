@@ -1,7 +1,7 @@
-import {beforeEach, describe, expect, it, vi} from "vitest"
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 import {finalizeEvent, generateSecretKey, getPublicKey, nip19, type Event} from "nostr-tools"
 
-import {clearDirectoryState, loadRelaySettings, saveDirectoryState} from "./db"
+import {clearDirectoryState, loadDirectoryState, loadRelaySettings, saveDirectoryState} from "./db"
 import {DirectoryService} from "./directoryService"
 import {normalizeAnnouncementEvent} from "./normalize"
 import type {PublishSigner} from "./types"
@@ -25,6 +25,8 @@ async function waitForBootstrap(service: DirectoryService) {
 }
 
 describe("DirectoryService", () => {
+  afterEach(() => { vi.useRealTimers() })
+
   beforeEach(async () => {
     await clearDirectoryState()
   })
@@ -78,7 +80,10 @@ describe("DirectoryService", () => {
     await service.reannounce(targetNpub, signer)
     await service.reannounce(targetNpub, signer)
 
-    const [result] = service.search("ubrrr", announcerPubkey)
+    const results = service.search("ubrrr", announcerPubkey)
+    expect(results).toHaveLength(2)
+    expect(results.every((result) => result.announcedByViewer)).toBe(true)
+    const [result] = results
 
     expect(lastPublishedEvent?.tags).toEqual(baseEvent.tags)
     expect(lastPublishedEvent?.content).toBe(baseEvent.content)
@@ -121,16 +126,10 @@ describe("DirectoryService", () => {
     const fakePool = {
       destroy: vi.fn(),
       publish: vi.fn(() => [Promise.resolve("")]),
-      querySync: vi
-        .fn()
-        .mockImplementationOnce(async (relays: string[]) => {
-          expect(relays).toEqual(["wss://relay.one/"])
-          return [firstEvent]
-        })
-        .mockImplementationOnce(async (relays: string[]) => {
-          expect(relays).toEqual(["wss://relay.two/", "wss://relay.three/"])
-          return [secondEvent]
-        }),
+      querySync: vi.fn(async (relays: string[], filter: {kinds: number[]}) => {
+        if (!filter.kinds.includes(37195)) return []
+        return relays[0] === "wss://relay.one/" ? [firstEvent] : [secondEvent]
+      }),
       subscribe: vi.fn(() => ({
         close: () => undefined,
       })),
@@ -144,10 +143,12 @@ describe("DirectoryService", () => {
     await flush()
 
     expect(service.getSnapshot().relays).toEqual(["wss://relay.two/", "wss://relay.three/"])
-    expect(service.search("Beta Relay")).toHaveLength(1)
+    expect(service.search("Beta", undefined, ["nodes"])).toHaveLength(1)
+    expect(service.search("Alpha", undefined, ["nodes"])).toHaveLength(1)
     expect(await loadRelaySettings()).toEqual(["wss://relay.two/", "wss://relay.three/"])
-    expect(fakePool.querySync).toHaveBeenCalledTimes(2)
-    expect(fakePool.subscribe).toHaveBeenLastCalledWith(
+    expect(fakePool.querySync.mock.calls.filter(([, filter]) => filter.kinds.includes(37195)).map(([relays]) => relays))
+      .toEqual([["wss://relay.one/"], ["wss://relay.two/", "wss://relay.three/"]])
+    expect(fakePool.subscribe).toHaveBeenCalledWith(
       ["wss://relay.two/", "wss://relay.three/"],
       expect.any(Object),
       expect.objectContaining({label: "fips-discovery"}),
@@ -200,9 +201,37 @@ describe("DirectoryService", () => {
         error: "relay unavailable",
       }),
     )
-    expect(service.search("Cached Relay")).toHaveLength(1)
+    expect(service.search("Cached Relay").map((result) => result.kind)).toEqual(["services", "nodes"])
     expect(fakePool.subscribe).not.toHaveBeenCalled()
 
+    stop()
+  })
+
+  it("migrates a cached legacy record and expires it without relay traffic", async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const npub = nip19.npubEncode("b".repeat(64))
+    const record = normalizeAnnouncementEvent({
+      kind: 37195, id: "2".repeat(64), pubkey: "a".repeat(64), sig: "", content: "", created_at: now,
+      tags: [["d", "legacy"], ["npub", npub], ["service", "ssh", "22"], ["expiration", String(now + 5)]],
+    })!
+    const cached = {...record, id: "legacy-key", expiresAt: undefined, url: `http://${npub}.fips/`}
+    await saveDirectoryState([cached], {lastSyncAt: 123})
+
+    vi.useFakeTimers({toFake: ["Date", "setTimeout", "clearTimeout"]})
+    vi.setSystemTime(now * 1000)
+    const pool = {
+      destroy: vi.fn(), querySync: vi.fn(async () => []), subscribe: vi.fn(() => ({close: vi.fn()})),
+    }
+    const service = new DirectoryService(["wss://relay.one/"], pool as never)
+    const stop = service.start()
+    await vi.waitFor(() => expect(service.getSnapshot().syncing).toBe(false))
+    expect(service.search("ssh")[0]?.npub).toBe(npub)
+    expect(service.search("ssh")[0]?.url).toBeUndefined()
+    expect(service.search("ssh", undefined, ["nodes"])).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(5300)
+    expect(service.search("ssh")).toHaveLength(0)
+    expect(service.getSnapshot().nodesCount).toBe(0)
+    expect((await loadDirectoryState()).announcements).toHaveLength(0)
     stop()
   })
 })

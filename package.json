@@ -16,6 +16,7 @@
     "publish:demo": "node scripts/publish-demo-profiles.mjs"
   },
   "dependencies": {
+    "@noble/curves": "2.0.1",
     "dexie": "^4.2.1",
     "minisearch": "^7.1.2",
     "nostr-tools": "^2.16.2",

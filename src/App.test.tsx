@@ -1,4 +1,4 @@
-import {fireEvent, render, screen} from "@testing-library/react"
+import {fireEvent, render, screen, within} from "@testing-library/react"
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 
 import App from "./App"
@@ -15,7 +15,8 @@ const snapshot: DirectorySnapshot = {
 
 const results: DirectorySearchResult[] = [
   {
-    id: "npub1alpharelaysample0000000000000000000000000000000000000000000",
+    id: "alpha-http",
+    kind: "services",
     title: "Alpha Relay",
     alias: "Alpha Relay",
     summary: "Services: http:80 · Transports: udp 172.20.0.10:2121",
@@ -40,7 +41,9 @@ function makeService(updateRelays = vi.fn(async () => undefined)): DirectoryRunt
   return {
     subscribe: () => () => undefined,
     getSnapshot: () => snapshot,
-    search: (query) => (query ? results : []),
+    search: (query, _pubkey, kinds) => results.filter((result) =>
+      (!kinds?.length || kinds.includes(result.kind)) && result.title.toLowerCase().includes(query),
+    ),
     start: () => () => undefined,
     reannounce: vi.fn(async () => undefined),
     updateRelays,
@@ -116,7 +119,29 @@ describe("App", () => {
     expect(screen.getByRole("button", {name: "Announce again"})).toBeInTheDocument()
   })
 
-  it("hydrates the search box from the q query param and keeps the URL in sync", async () => {
+  it("keeps distinct endpoints for one npub and re-announces the selected service by id", async () => {
+    const service = makeService()
+    const base = results[0]
+    const secure = `https://${base.host}:8443/docs/start`
+    const socket = `wss://${base.host}:9443/relay`
+    service.search = () => [
+      {...base, id: "docs", title: "Documentation", url: secure},
+      {...base, id: "socket", title: "Relay", url: socket},
+    ]
+    render(<App auth={makeAuth()} service={service} />)
+    fireEvent.change(screen.getByRole("searchbox"), {target: {value: "alpha"}})
+
+    const link = screen.getByRole("link", {name: secure})
+    expect(link).toHaveAttribute("href", secure)
+    expect(link).toHaveAttribute("rel", "noreferrer")
+    const relay = within(screen.getByText(socket).closest("article")!)
+    expect(relay.queryByRole("link")).not.toBeInTheDocument()
+    fireEvent.click(relay.getByRole("button", {name: "Announce again"}))
+    expect(service.reannounce).toHaveBeenCalledWith("socket", expect.any(Object))
+    expect(await screen.findByText(/Published a re-announcement/)).toBeInTheDocument()
+  })
+
+  it("migrates a legacy query to the URL fragment and keeps new searches local", async () => {
     window.history.replaceState({}, "", "/?q=alpha")
 
     render(<App auth={makeAuth()} service={makeService()} />)
@@ -130,7 +155,11 @@ describe("App", () => {
       target: {value: "beta relay"},
     })
 
-    expect(window.location.search).toBe("?q=beta+relay")
+    expect(window.location.search).toBe("")
+    expect(window.location.hash).toBe("#q=beta+relay")
+    expect(new FormData(input.closest("form")!).has("q")).toBe(false)
+    fireEvent.change(input, {target: {value: ""}})
+    expect(window.location.hash).toBe("")
   })
 
   it("updates the search query when browser history changes", async () => {
@@ -138,7 +167,7 @@ describe("App", () => {
 
     const input = await screen.findByRole("searchbox", {name: /search fips discovery announcements/i})
 
-    window.history.replaceState({}, "", "/?q=alpha")
+    window.history.replaceState({}, "", "/#q=alpha")
     fireEvent.popState(window)
 
     expect(input).toHaveValue("alpha")
@@ -165,8 +194,27 @@ describe("App", () => {
     expect(screen.getByText("Connect your browser extension before re-announcing a node.")).toBeInTheDocument()
   })
 
-  it("shows overlay-only results with metadata badges and no re-announce action", async () => {
+  it("keeps the result region visible while syncing and when the directory is empty", () => {
+    const service = makeService()
+    const loading = {...snapshot, hydrated: false, syncing: true, status: "Loading cached directory..."}
+    service.search = () => []
+    service.getSnapshot = () => loading
+    const auth = makeAuth()
+    const {rerender} = render(<App auth={auth} service={service} />)
+    const list = screen.getByRole("region", {name: "Search results"})
+    expect(list).toHaveTextContent(loading.status)
+    expect(screen.queryByText("0 results")).not.toBeInTheDocument()
+
+    const empty = {...snapshot, nodesCount: 0}
+    service.getSnapshot = () => empty
+    rerender(<App auth={auth} service={service} />)
+    expect(list).toHaveTextContent("No listings yet.")
+    expect(screen.getByText("0 results")).toBeInTheDocument()
+  })
+
+  it("starts with all results and combines filters without clearing the search", () => {
     const overlayResult: DirectorySearchResult = {
+      kind: "nodes",
       id: "npub1overlaynode000000000000000000000000000000000000000000000000",
       title: "npub1overlaynode000000000000000000000000000000000000000000000000",
       alias: "",
@@ -175,7 +223,6 @@ describe("App", () => {
       transports: "",
       npub: "npub1overlaynode000000000000000000000000000000000000000000000000",
       host: "npub1overlaynode000000000000000000000000000000000000000000000000.fips",
-      url: "http://npub1overlaynode000000000000000000000000000000000000000000000000.fips/",
       score: 8,
       announcementCount: 0,
       overlayEndpoints: "UDP 203.0.113.45:2121 · UDP NAT · Tor relayexample.onion:8443",
@@ -187,18 +234,53 @@ describe("App", () => {
       announcedByViewer: false,
     }
     const service = makeService()
-    service.search = (query) => (query ? [overlayResult] : [])
-
+    service.search = (query, _pubkey, kinds) => [...results, overlayResult].filter((result) =>
+      (!kinds?.length || kinds.includes(result.kind)) && result.summary.toLowerCase().includes(query),
+    )
     render(<App auth={makeAuth()} service={service} />)
 
-    fireEvent.change(await screen.findByRole("searchbox", {name: /search fips discovery announcements/i}), {
-      target: {value: "nat"},
-    })
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument()
+    const filters = within(screen.getByRole("group", {name: "Filter results"}))
+    const all = filters.getByRole("button", {name: "All", pressed: true})
+    const services = filters.getByRole("button", {name: "Services"})
+    const nodes = filters.getByRole("button", {name: "Nodes"})
+    const exits = filters.getByRole("button", {name: "Exits"})
+    const input = screen.getByRole("searchbox")
+    const list = screen.getByRole("region", {name: "Search results"})
+    expect(input).toHaveValue("")
+    expect(screen.getByText("2 results")).toBeInTheDocument()
+    expect(within(list).getAllByRole("heading").map((heading) => heading.textContent))
+      .toEqual(["Alpha Relay", overlayResult.title])
 
-    expect(screen.getAllByText("self-advert").length).toBeGreaterThan(0)
+    fireEvent.click(services)
+    expect(all).toHaveAttribute("aria-pressed", "false")
+    expect(list).not.toHaveTextContent(overlayResult.host)
+    fireEvent.change(input, {target: {value: "nat"}})
+    expect(list).toHaveTextContent("No matching services.")
+    fireEvent.click(nodes)
+    expect(services).toHaveAttribute("aria-pressed", "true")
+    expect(nodes).toHaveAttribute("aria-pressed", "true")
+    expect(input).toHaveValue("nat")
+    expect(list).toHaveTextContent(overlayResult.host)
+    expect(screen.getByText("1 result")).toBeInTheDocument()
+    expect(screen.queryByRole("link")).not.toBeInTheDocument()
     expect(screen.getByText("udp")).toBeInTheDocument()
     expect(screen.getByText("nat")).toBeInTheDocument()
-    expect(screen.queryByRole("button", {name: "Re-announce"})).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", {name: "Announce again"})).not.toBeInTheDocument()
+    expect(within(list).queryByRole("button")).not.toBeInTheDocument()
+
+    fireEvent.change(input, {target: {value: ""}})
+    expect(within(list).getAllByRole("article")).toHaveLength(2)
+    expect(all).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(services)
+    expect(list).not.toHaveTextContent("Alpha Relay")
+    fireEvent.click(nodes)
+    expect(all).toHaveAttribute("aria-pressed", "true")
+    expect(list).toHaveTextContent("Alpha Relay")
+
+    fireEvent.click(services)
+    fireEvent.click(exits)
+    fireEvent.click(nodes)
+    expect(all).toHaveAttribute("aria-pressed", "true")
+    expect(filters.getAllByRole("button", {pressed: true})).toHaveLength(1)
   })
 })

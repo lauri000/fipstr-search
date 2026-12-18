@@ -4,6 +4,7 @@
     radial-gradient(circle at top, rgba(210, 120, 27, 0.16), transparent 34%),
     radial-gradient(circle at 85% 85%, rgba(16, 109, 100, 0.12), transparent 28%),
     #f8f1e5;
+  background-attachment: fixed;
   font-family: "Avenir Next", "Helvetica Neue", Helvetica, sans-serif;
   line-height: 1.5;
   font-weight: 400;
@@ -40,18 +41,18 @@ input {
 .app {
   min-height: 100vh;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 32px 20px 56px;
-  transition: padding 180ms ease, place-items 180ms ease;
 }
 
-.app--active {
+.app--search {
   place-items: start center;
-  padding-top: 12vh;
+  padding-top: clamp(62px, 8vh, 96px);
 }
 
 .auth-corner {
-  position: fixed;
+  position: absolute;
   top: 18px;
   right: 20px;
   z-index: 10;
@@ -159,7 +160,53 @@ input {
 
 .search-shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+}
+
+.filter-row,
+.result-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-row {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.result-filters button {
+  min-height: 36px;
+  padding: 5px 16px;
+  border: 1px solid rgba(45, 26, 10, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 252, 248, 0.65);
+  color: rgba(37, 25, 13, 0.8);
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.result-filters button:hover {
+  border-color: #0e665c;
+  color: #0e665c;
+}
+
+.result-filters button[aria-pressed="true"] {
+  border-color: #0e665c;
+  color: #fffaf4;
+  background: #0e665c;
+}
+
+.result-filters button:focus-visible {
+  outline: 2px solid #0e665c;
+  outline-offset: 3px;
+}
+
+.result-count {
+  font-variant-numeric: tabular-nums;
+  margin-inline-start: auto;
 }
 
 .search-form {
@@ -168,15 +215,14 @@ input {
 
 .brand {
   margin: 0;
-  text-align: center;
-  font-size: clamp(2.4rem, 7vw, 4.8rem);
+  font-size: clamp(1.8rem, 4vw, 2.4rem);
   font-weight: 720;
   letter-spacing: -0.065em;
 }
 
 .brand--wordmark {
   display: inline-flex;
-  justify-self: center;
+  justify-self: start;
   width: fit-content;
   align-items: flex-end;
   gap: 0.16em;
@@ -210,15 +256,6 @@ input {
   transform: translateY(-0.22em) rotate(-11deg);
   transform-origin: center;
   box-shadow: 0 10px 24px rgba(14, 102, 92, 0.22);
-}
-
-.app--active .brand {
-  text-align: left;
-  font-size: clamp(1.6rem, 4vw, 2.25rem);
-}
-
-.app--active .brand--wordmark {
-  justify-self: start;
 }
 
 .brand--settings {
@@ -317,8 +354,8 @@ input {
 }
 
 .results {
-  margin-top: 28px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -375,6 +412,10 @@ input {
 
 .result-card {
   display: grid;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 220px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 10px;
   padding: 18px 20px;
   border: 1px solid rgba(45, 26, 10, 0.1);
@@ -383,7 +424,21 @@ input {
   box-shadow: 0 18px 40px rgba(81, 54, 24, 0.08);
 }
 
-.result-card__header,
+.result-card__header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.result-card__kind {
+  color: #0e665c;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 .result-card__footer {
   display: flex;
   flex-wrap: wrap;
@@ -412,8 +467,8 @@ input {
   text-decoration: none;
 }
 
-.result-card__title-link:hover .result-card__title,
-.result-card__title-link:focus-visible .result-card__title {
+.result-card__title-link:hover,
+.result-card__title-link:focus-visible {
   color: #0e665c;
 }
 
@@ -487,10 +542,6 @@ input {
     padding-inline: 16px;
   }
 
-  .app--active {
-    padding-top: 8vh;
-  }
-
   .auth-corner {
     top: 14px;
     right: 16px;
@@ -521,8 +572,32 @@ input {
     border-radius: 22px;
   }
 
-  .result-card__header,
+  .result-card__header {
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+  }
+
+  .result-card__title {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
   .result-card__footer {
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .result-filters {
+    gap: 5px;
+  }
+
+  .result-filters button {
+    padding-inline: clamp(8px, 2.8vw, 13px);
+    font-size: 0.875rem;
+  }
+
+  .filter-row .result-count {
+    font-size: 0.84rem;
   }
 }
