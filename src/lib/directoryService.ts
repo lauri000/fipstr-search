@@ -1,4 +1,3 @@
-import {verifyEvent} from "nostr-tools/pure"
 import {auditTime, from, Subject, Subscription} from "rxjs"
 
 import {loadDirectoryState, saveRelaySettings} from "./db"
@@ -6,7 +5,7 @@ import {DEFAULT_RELAYS, getDefaultRelays} from "./defaultRelays"
 import {DirectoryIndex} from "./directoryIndex"
 import {Discovery, LOOKUP_RELAYS, SEARCH_RELAYS} from "./discovery"
 import {ApplesauceClient, type RelayClient} from "./relayClient"
-import {DISCOVERY_KIND, type DirectoryRuntime, type DirectorySnapshot, type PostDetails, type PostSource, type PublishSigner, type ResultKind} from "./types"
+import type {DirectoryRuntime, DirectorySnapshot, PostDetails, PostSource, ResultKind} from "./types"
 
 function configured(relays: string[]) {
   const urls = new Set<string>()
@@ -27,7 +26,6 @@ export class DirectoryService implements DirectoryRuntime {
   private readonly changes = new Subject<void>()
   private index = new DirectoryIndex()
   private run?: Subscription
-  private client?: RelayClient
   private session?: Discovery
   private expiry?: ReturnType<typeof setTimeout>
   private state: DirectorySnapshot
@@ -48,8 +46,8 @@ export class DirectoryService implements DirectoryRuntime {
 
   getSnapshot = () => this.state
 
-  search = (query: string, viewerPubkey?: string, kinds?: readonly ResultKind[]) =>
-    this.index.search(query, viewerPubkey, kinds)
+  search = (query: string, kinds?: readonly ResultKind[]) =>
+    this.index.search(query, kinds)
 
   watchPost = (source: PostSource, listener: (details: PostDetails) => void) =>
     this.index.posts.watch(source, listener)
@@ -61,6 +59,18 @@ export class DirectoryService implements DirectoryRuntime {
     // A continuous stream must not postpone a render or a disk write indefinitely.
     run.add(this.changes.pipe(auditTime(75)).subscribe(() => this.refresh()))
     run.add(this.changes.pipe(auditTime(250)).subscribe(() => this.flush()))
+    const resume = () => {
+      this.index.expire()
+      this.refresh()
+      this.scheduleExpiry()
+      this.changes.next()
+    }
+    window.addEventListener("pageshow", resume)
+    document.addEventListener("visibilitychange", resume)
+    run.add(() => {
+      window.removeEventListener("pageshow", resume)
+      document.removeEventListener("visibilitychange", resume)
+    })
     run.add(from(loadDirectoryState()).subscribe({
       next: ({announcements, syncState, relays, expanded}) => {
         this.index = new DirectoryIndex(announcements, syncState?.removed)
@@ -68,7 +78,6 @@ export class DirectoryService implements DirectoryRuntime {
           try {
             this.state = {...this.state, relays: configured(relays), expanded: expanded === true}
           } catch {
-            // Do not silently substitute other publishing destinations.
             this.setState({relays: [], expanded: false, error: "Check the saved relay URLs in Settings."})
           }
         }
@@ -91,7 +100,6 @@ export class DirectoryService implements DirectoryRuntime {
     this.index.posts.stop()
     this.session?.stop()
     this.session = undefined
-    this.client = undefined
     clearTimeout(this.expiry)
     this.flush()
   }
@@ -99,10 +107,10 @@ export class DirectoryService implements DirectoryRuntime {
   private connect() {
     this.index.posts.disconnect()
     this.session?.stop()
-    this.client = this.createClient()
+    const client = this.createClient()
     const {relays, expanded, isolated} = this.state
-    this.index.posts.connect(this.client, isolated ? relays : SEARCH_RELAYS, isolated ? relays : LOOKUP_RELAYS)
-    this.session = new Discovery(this.client, this.index, {relays, expanded: !!expanded, isolated: !!isolated},
+    this.index.posts.connect(client, isolated ? relays : SEARCH_RELAYS, isolated ? relays : LOOKUP_RELAYS)
+    this.session = new Discovery(client, this.index, {relays, expanded: !!expanded, isolated: !!isolated},
       () => this.changes.next(), this.cacheError)
     this.session.start()
     this.refresh()
@@ -118,31 +126,6 @@ export class DirectoryService implements DirectoryRuntime {
     if (this.run) this.connect()
   }
 
-  reannounce = async (resultId: string, signer: PublishSigner) => {
-    const entry = this.index.entries.get(resultId)
-    const client = this.client
-    if (!entry || !client) throw new Error("This node is not currently available for re-announcement.")
-    if (!entry.canReannounce) throw new Error("Only human directory entries can be re-announced.")
-
-    if (!this.state.relays.length) throw new Error("Save your relay settings before publishing.")
-    const created_at = Math.floor(Date.now() / 1000)
-    const signed = await signer.signEvent({
-      kind: DISCOVERY_KIND, created_at,
-      tags: entry.tags.map((tag) => [...tag]), content: entry.content,
-    })
-    if (signed.created_at !== created_at || signed.kind !== DISCOVERY_KIND || signed.pubkey !== signer.pubkey || !verifyEvent(signed)
-      || signed.content !== entry.content || JSON.stringify(signed.tags) !== JSON.stringify(entry.tags)) {
-      throw new Error("The signer returned an invalid announcement.")
-    }
-    if (client !== this.client || this.index.entries.get(resultId)?.canonicalEventId !== entry.canonicalEventId) {
-      throw new Error("The relay settings or announcement changed. Try again.")
-    }
-    await client.publish(this.state.relays, signed)
-    if (client !== this.client) return
-    this.index.ingest(signed)
-    this.changes.next()
-  }
-
   private refresh() {
     if (!this.session) return
     const {syncing, progress} = this.session
@@ -151,7 +134,7 @@ export class DirectoryService implements DirectoryRuntime {
     if (this.index.revision !== this.state.revision) this.scheduleExpiry()
     this.setState({
       hydrated: true, revision: this.index.revision, progress, syncing,
-      status: syncing ? "Syncing discovery announcements..." : `Watching ${progress.live} live relays`,
+      status: syncing ? "Syncing directory..." : `Watching ${progress.live} live relays`,
       error: this.state.error && this.state.error !== disconnected ? this.state.error : offline ? disconnected : undefined,
     })
   }

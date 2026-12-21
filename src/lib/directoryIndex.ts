@@ -7,8 +7,7 @@ import {PostDetailsStore} from "./postDetails"
 import {buildSearchIndex, searchDirectory} from "./search"
 import type {AnnouncementRecord, DirectoryEntry, DirectorySearchResult, ResultKind, Revision} from "./types"
 
-// Each record can contribute to several listings. A replacement can also
-// move a listing to another npub. Update the union of the old and new IDs.
+// A replacement can change several services. Update the union of the old and new IDs.
 export class DirectoryIndex {
   readonly records: DirectoryRecords
   readonly posts = new PostDetailsStore()
@@ -93,11 +92,8 @@ export class DirectoryIndex {
     return this.records.nextExpiration()
   }
 
-  search(query: string, viewerPubkey?: string, kinds?: readonly ResultKind[]): DirectorySearchResult[] {
-    return searchDirectory(this.index, query, kinds).map(({sourceCount, lastSeenAt, ...result}) => ({
-      ...result,
-      announcedByViewer: viewerPubkey ? this.entries.get(result.id)?.announcerPubkeys.includes(viewerPubkey) ?? false : false,
-    }))
+  search(query: string, kinds?: readonly ResultKind[]): DirectorySearchResult[] {
+    return searchDirectory(this.index, query, kinds).map(({sourceCount, lastSeenAt, ...result}) => result)
   }
 
   async flush(): Promise<void> {

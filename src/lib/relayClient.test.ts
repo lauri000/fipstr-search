@@ -1,6 +1,8 @@
 import {finalizeEvent, type Event, verifiedSymbol} from "nostr-tools/pure"
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 
+import {listingFilters} from "./crawl"
+
 // Exercise the real Applesauce pool, routing, verification and teardown. Only the wire is fake.
 const sockets: FakeSocket[] = []
 class FakeSocket extends EventTarget {
@@ -152,7 +154,7 @@ describe("ApplesauceClient", () => {
   it("limits history even when the relay sends only unrelated events", () => {
     const error = vi.fn()
     const next = vi.fn()
-    client.read(url, [{kinds: [37195], limit: 1}], false).subscribe({error, next})
+    client.read(url, [{...listingFilters()[0], limit: 1}], false).subscribe({error, next})
     const [socket] = sockets
     socket.open()
     const [[, id]] = socket.sent
@@ -182,38 +184,19 @@ describe("ApplesauceClient", () => {
     expect(next.mock.calls).toEqual([["EOSE"]])
   })
 
-  it("publishes only to the given URLs and requires an explicit positive OK", async () => {
-    client.read(url, filters, true).subscribe()
-    sockets[0].open()
-    const pending = client.publish(["wss://a.example", "wss://a.example/", "wss://b.example"], event)
-    expect(sockets.map((s) => s.url)).toEqual([url + "/", "wss://a.example/", "wss://b.example/"])
-    for (const socket of sockets.slice(1)) {
-      socket.open()
-      expect(socket.sent).toEqual([["EVENT", JSON.parse(JSON.stringify(event))]])
-    }
-    sockets[1].receive("OK", event.id, false, "auth-required: sign in")
-    sockets[2].receive("OK", event.id, true, "")
-    await expect(pending).resolves.toBeUndefined()
-    expect(sockets.map((s) => s.readyState)).toEqual([1, 3, 3])
-    expect(sockets[0].sent.map(([type]) => type)).toEqual(["REQ"])
-
-    const denied = client.publish([url], event)
-    sockets[0].receive("OK", event.id, "false", "")
-    await expect(denied).rejects.toThrow("No configured relay")
-    expect(sockets[0].readyState).toBe(1)
-    await expect(client.publish([], event)).rejects.toThrow("No configured relay")
-  })
-
-  it("cancels writes on timeout or stop and releases all timers and sockets", async () => {
-    const timedOut = client.publish([url], event)
-    vi.advanceTimersByTime(4_500)
-    await expect(timedOut).rejects.toThrow("No configured relay")
-    const cancelled = client.publish([url], event)
-    const read = client.read(url, filters, true).subscribe()
+  it("ignores retired directory events on live discovery subscriptions", () => {
+    const next = vi.fn()
+    client.read(url, listingFilters(), true).subscribe(next)
+    const [socket] = sockets
+    socket.open()
+    const [[, id]] = socket.sent
+    socket.receive("EOSE", id)
+    socket.receive("EVENT", id, finalizeEvent({
+      kind: 37195, tags: [["d", "catalog"], ["service", "https", "443"]], created_at: 20, content: "",
+    }, new Uint8Array(32).fill(1)))
+    expect(next.mock.calls).toEqual([["EOSE"]])
     client.close()
-    await expect(cancelled).rejects.toThrow("No configured relay")
-    expect(read.closed).toBe(true)
-    expect(sockets.map((s) => s.readyState)).toEqual([3, 3])
+    expect(socket.sent.map(([type]) => type)).toEqual(["REQ", "CLOSE"])
     expect(vi.getTimerCount()).toBe(0)
   })
 })

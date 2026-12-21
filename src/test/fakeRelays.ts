@@ -16,7 +16,6 @@ export function fakeRelays(history: Event[] = [], search: Event[] = []) {
   return {
     read,
     receive: (event: Event) => updates.next(event),
-    publish: vi.fn<RelayClient["publish"]>().mockResolvedValue(undefined),
     backoff: () => 0,
     close: vi.fn(),
   }

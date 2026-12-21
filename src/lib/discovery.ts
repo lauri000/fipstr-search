@@ -195,6 +195,9 @@ export class Discovery {
     }
   }
 
+  // An expanded relay may have a cached cursor from an older reader.
+  private readonly serviceHistory = new Set<string>()
+
   private visit(url: string, job?: Job) {
     const started = Date.now()
     const previous = this.history.get(url)
@@ -208,7 +211,7 @@ export class Discovery {
     if (authors) {
       for (let i = 0; i < authors.length; i += 64) filters.push(listingFilters(undefined, authors.slice(i, i + 64)))
     } else if (!job) {
-      filters.push(listingFilters(since))
+      filters.push(listingFilters(since, undefined, !this.serviceHistory.has(url)))
       if (this.monitors.candidate(url, seconds())?.search && !SEARCH_RELAYS.includes(url)) {
         filters.push([searchFilter(since)])
       }
@@ -262,6 +265,7 @@ export class Discovery {
             this.history.set(url, checkResult(url, previous, started, replies > 0, added, "search", true))
           }
         } else if (this.candidates.has(url)) {
+          if (!authors && replies === filters.length) this.serviceHistory.add(url)
           const success = replies > 0
           const check = checkResult(url, previous, started, success, added, route, !since)
           // A partial response proves liveness but must not advance a missed feed.

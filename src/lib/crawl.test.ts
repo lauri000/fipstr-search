@@ -32,10 +32,14 @@ describe("background visits", () => {
   it("uses bounded filters with the fixed search literal and a separate publisher scope", () => {
     const authors = ["a".repeat(64)]
     expect(listingFilters(42, authors)).toEqual([
-      {kinds: [37195], limit: 500, since: 42, authors},
+      {kinds: [37195], "#d": ["fips-overlay-v1"], limit: 500, since: 42, authors},
+      {kinds: [37195], "#d": ["fips-services-v1"], limit: 250, since: 42, authors},
       {kinds: [30078], "#d": ["fips-exit"], limit: 250, since: 42, authors},
       {kinds: [1], "#t": ["fips"], limit: 500, since: 42, authors},
     ])
+    const first = listingFilters(42, undefined, true)
+    expect(first[0].since).toBe(42)
+    expect(first[1]).toEqual({kinds: [37195], "#d": ["fips-services-v1"], limit: 250})
     expect(searchFilter(42)).toEqual({kinds: [1], search: ".fips", limit: 500, since: 42})
   })
 })

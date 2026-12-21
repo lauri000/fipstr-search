@@ -1,6 +1,7 @@
 import Dexie, {type Table} from "dexie"
 
-import {isRecordNewer} from "./normalize"
+import {canRecover, isServiceAddress, SERVICE_ID} from "./serviceAdvert"
+import {isDirectoryAddress, isRecordNewer, normalizeCachedAnnouncementRecord} from "./normalize"
 import type {AnnouncementRecord, MetaRecord, Revision, SyncState} from "./types"
 
 // Test takes precedence when both overrides are set, as in getDefaultRelays().
@@ -45,6 +46,41 @@ class DirectoryDatabase extends Dexie {
       }
       await meta.delete("search-index")
     })
+
+    // Earlier clients could store this address as a human record or a
+    // removal. Neither proves that the list was examined by a v1 reader.
+    this.version(5).stores({}).upgrade(async (tx) => {
+      const records = tx.table<AnnouncementRecord & {tags?: string[][]}, string>("announcements")
+      const markers = tx.table<Revision, string>("revisions")
+      const winners = new Map<string, Revision>()
+      const consider = ({id, eventId, createdAt}: Revision) => {
+        if (!/^[0-9a-f]{64}$/.test(eventId) || !Number.isSafeInteger(createdAt)
+          || createdAt < 0 || createdAt > Date.now() / 1000 + 600) return
+        const current = winners.get(id)
+        const candidate = {id, eventId, createdAt, revalidate: true}
+        if (!current || isRecordNewer(candidate, current)) winners.set(id, candidate)
+      }
+      await markers.filter(row => isServiceAddress(row.id)).modify((row, ref) => {
+        consider(row)
+        Reflect.deleteProperty(ref, "value")
+      })
+      await records.filter(row => isServiceAddress(row.id) || (
+        row.source !== "post" && row.source !== "exit"
+        && (row.tags?.find(([key]) => key === "d")?.[1] ?? row.discriminator) === SERVICE_ID
+      )).modify((row, ref) => {
+        const id = isServiceAddress(row.id) ? row.id : `37195:${row.authorPubkey}:${SERVICE_ID}`
+        if (isServiceAddress(id)) consider({...row, id})
+        Reflect.deleteProperty(ref, "value")
+      })
+      await markers.bulkPut([...winners.values()])
+    })
+
+    // Run after v5 extracts owner revalidation markers from pre-v5 records.
+    this.version(6).stores({}).upgrade(async (tx) => {
+      await tx.table<AnnouncementRecord, string>("announcements")
+        .filter(row => !normalizeCachedAnnouncementRecord(row)).delete()
+      await tx.table<Revision, string>("revisions").filter(row => !isDirectoryAddress(row.id)).delete()
+    })
   }
 }
 
@@ -81,11 +117,11 @@ export async function saveDirectoryState(
     // At equal revision the expiration marker wins, including for old cache formats.
     const active = announcements.filter((record) => {
       const cached = current.get(record.id)
-      return !cached || isRecordNewer(record, cached)
+      return !cached || isRecordNewer(record, cached) || canRecover(record, cached)
     })
     const expired = removed.filter((marker) => {
       const cached = current.get(marker.id)
-      return !cached || !isRecordNewer(cached, marker)
+      return !cached || isRecordNewer(marker, cached) || (!marker.revalidate && !isRecordNewer(cached, marker))
     })
     if (active.length) {
       await db.announcements.bulkPut(active)
@@ -104,11 +140,6 @@ export async function clearDirectoryState() {
     await db.revisions.clear()
     await db.meta.clear()
   })
-}
-
-export async function loadRelaySettings() {
-  const record = await db.meta.get(RELAYS_META_KEY)
-  return record?.value as string[] | undefined
 }
 
 export async function saveRelaySettings(relays: string[], expanded?: boolean) {

@@ -12,10 +12,10 @@ The browser owns all data and connections. No server, worker or external search 
 | Rebuild two maps and the full index after each event | DirectoryIndex changes only listings that used the old or new record. |
 | Clear the database and save all records after a delay | Dexie writes changed IDs in one transaction. Each withdrawn address has a separate revision row. |
 | Keep node and relay counts in the snapshot | The UI uses search results and counts from the current session. A progress update does not repeat the search. |
-| Keep browser listeners after the UI disappears | AuthService removes listeners and timers when the last subscriber leaves. |
+| Re-announce tagged directory entries from a browser extension | Search is read-only. The node publishes its own service list. |
 
 There is one record store and one derived search index. The new scheduler adds relay evidence, visits and limited live subscriptions.
-Discovery now owns the relay schedule. The application service only coordinates the cache, sessions and publication.
+Discovery now owns the relay schedule. The application service only coordinates the cache and discovery sessions.
 
 ## Components and data flow
 
@@ -30,8 +30,6 @@ flowchart LR
   DirectoryIndex -->|affected targets| MiniSearch
   App -->|local query| DirectoryIndex
   DirectoryService -->|snapshot| App
-  App --> AuthService --> Extension
-  DirectoryService -->|explicit publication| RelayPool
   Dexie -->|cache and revisions| DirectoryIndex
 ```
 
@@ -42,7 +40,6 @@ flowchart TD
   main --> React
   main --> App
   App --> ExitDetails
-  App --> authService
   App --> directoryService
   directoryService --> db
   directoryService --> defaultRelays
@@ -58,6 +55,7 @@ flowchart TD
   directoryRecords --> websiteUrls
   websiteUrls --> noble[Curves]
   websiteUrls --> nostr-tools
+  normalize --> serviceAdvert
   normalize --> exitAdvert
   directoryIndex --> db
   db --> Dexie --> IndexedDB
@@ -73,7 +71,6 @@ flowchart TD
   relayClient --> RelayLiveness
   relayClient --> nostr-tools
   discovery --> RxJS
-  authService --> nostr-tools
 ```
 
 ## Subscription life cycle
@@ -145,15 +142,13 @@ The app can display the cache while all network requests fail.
 
 | Owner | States and transitions | Effects and invalid combinations |
 | --- | --- | --- |
-| DirectoryService | Start loads records. Completion starts discovery. Stop cancels hydration or discovery. | An old result cannot start a stopped session. A cache error permits fixed reads. Unknown publication settings prevent signing. |
-| DirectoryService | A save writes the relay list and the expansion option together. A change replaces the session. | The previous pool closes first. The index survives. A pending signature cannot change destinations. |
+| DirectoryService | Start loads records. Completion starts discovery. Stop cancels hydration or discovery. | An old result cannot start a stopped session. A cache error permits fixed reads. |
+| DirectoryService | A save writes the relay list and the expansion option together. A change replaces the session. | The previous pool closes first. The index survives. |
 | Discovery | Each bootstrap relay starts pending. EOSE makes it online. An error makes it offline. Retry can restore it. | A socket open alone cannot establish that the relay serves a filter. A partial response cannot advance a background cursor. |
 | ApplesauceClient | An operation acquires a relay. Completion, error or cancellation releases it. | Operations share a socket. Release of the last operation removes the pool entry. Closing the client ends all exchanges. |
 | Discovery | A candidate can be new, active, due later, overdue or ineligible. A successful visit can start a live subscription. | A busy URL cannot start a second background visit. Expiry prevents a new connection. A failed relay waits before retry. |
 | DirectoryRecords | A valid new address becomes active. A newer event replaces or withdraws it. Expiry leaves a revision marker. | An address cannot be active and removed at the same time. A marker prevents an old event from returning. |
 | DirectoryIndex | A change marks record IDs for a write. A transaction saves them. Failure returns them to the pending set. | Each write uses current records. A late write cannot replace a newer address revision in another tab. |
-| AuthService | Connect requests an extension, then the public key. Success installs the signer. Failure or logout removes it. | Logout cancels the session. An extension prompt can stay open, but the app discards a late result. |
-| DirectoryService | A user selects a human entry. The extension signs it. The client verifies it and requests publication. | The kind, author, timestamp, content and tags must match. One positive relay response is necessary. A machine advert cannot enter this path. |
 
 ```mermaid
 stateDiagram-v2
@@ -181,7 +176,8 @@ The original ten distinct URLs and `offchain.pub` give eleven fixed destinations
 
 | Feed | Filter and initial history per relay |
 | --- | --- |
-| Directory and overlay | Kind 37195, up to 500 events |
+| Overlay | Kind 37195 with `#d=fips-overlay-v1`, up to 500 events |
+| Owner services | Kind 37195 with `#d=fips-services-v1`, up to 250 events in the same request |
 | Exit | Kind 30078 with `#d=fips-exit`, up to 250 events |
 | Tagged notes | Kind 1 with `#t=fips`, up to 500 events |
 | Search | Kind 1 with the literal `.fips`, up to 500 events |
@@ -213,8 +209,8 @@ Use the fixed feeds alone if this risk is unacceptable. Explicit user settings c
 
 Every ten seconds the scheduler can request a batch of up to 64 known signing keys from `relay.damus.io` and `nos.lol`.
 After a successful kind 10002 lookup, the app waits six hours before the next request. If both lookups fail, the batch becomes eligible after one minute.
-The app checks the author of each human announcement, machine advert, exit or post.
-A service target or the host of a mentioned URL can have a different key.
+The app checks the author of each service list, overlay, exit or post.
+The host mentioned in a post can have a different key.
 
 The app accepts unmarked and write relay tags. It checks up to 256 tags and retains up to eight safe URLs per list.
 Applesauce selects up to two additional destinations per author. It groups authors who use the same URL.
@@ -241,7 +237,7 @@ The browser saves changed checks every five seconds and at stop. Startup keeps u
 - Each frame can contain 131,072 text units. A socket can deliver up to 5,000 frames or 16,777,216 text units per eight-second interval.
 - Each history request allows the requested count plus 32 events, up to 4,096. Repeated invalid messages end the request.
 - Directory records allow 256 tags and 64 strings per tag. Content and tags together can contain 32,768 UTF-16 units.
-- Each list of endpoints, services, transports, URLs or overlay hints has a limit of 32 items.
+- Each list of endpoints, services, URLs or overlay hints has a limit of 32 items.
 - The directory accepts up to 20,000 record and revision keys. A new address can contain up to 512 UTF-16 units.
 - At capacity, existing addresses still accept newer revisions. Oversized signed replacements can remove older data without storing the large payload.
 - An address uses kind, signer and the first `d` value. The latest timestamp wins. The lowest ID breaks a tie.
@@ -251,6 +247,18 @@ Directory changes trigger a UI update within a 75 ms reporting interval. Writes 
 A single timer wakes the directory for the earliest expiry. It checks long intervals before the browser timer can wrap.
 Version 4 moves old removal markers into keyed Dexie rows. It retains announcements and settings.
 Local and test builds now have separate database names. Older shared records have no mode label. The public cache retains them.
+
+## Owner services and cache upgrades
+
+The first `d` tag selects the address. The owner route verifies the signed event before comparing revisions. It rejects creation times more than ten minutes ahead of the local clock. The parser checks the content byte limit, unique JSON keys, required tags, expiry and all entries. A winning invalid, empty or expired list leaves a revision marker. The overlay and exit addresses have independent lifetimes.
+
+One active row holds the validated service list. The derived index changes the union of old and new destinations. The host comes from the author npub. The key also includes protocol, effective port and exact suffix. A missing web path means `/`. The app groups web results by origin only when posts are their sole source.
+
+Source ranking counts distinct signers. A node that also posts about its own service counts once. When a list expires or the owner withdraws it, matching public posts can still supply the URL.
+
+Version 5 converts earlier service rows and removal markers at the reserved address into markers for revalidation. A verified event with the same ID and timestamp can recover the row once. The database uses the same exception when saving a recovered row. A stale tab cannot replace a newer winner. The first bounded service history read ignores an old cursor. Later reads use the normal cursor. The expiry timer also runs a check when the page resumes.
+
+Version 6 drops tagged Fipstr announcements and their revision markers after version 5 has recovered the owner addresses. It preserves service lists, overlays, exits, public mentions and relay settings. On cache load and on live reads, unsupported addresses cannot consume the directory’s 20,000 slots. The reader checks the first `d` value even when a relay matched a later tag.
 
 ## Dependency decisions
 

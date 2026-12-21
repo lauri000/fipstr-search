@@ -1,22 +1,24 @@
-import {nip19, type Event} from "nostr-tools"
+import {generateSecretKey, nip19, type Event} from "nostr-tools"
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 
+import {signedServices} from "../test/adverts"
 import {clearDirectoryState, db, loadDirectoryState, saveDirectoryState} from "./db"
 import {DirectoryIndex} from "./directoryIndex"
 import {DirectoryRecords, MAX_DIRECTORY_KEYS} from "./directoryRecords"
-import {announcementKey, MAX_ITEMS_PER_EVENT, normalizeAnnouncementEvent} from "./normalize"
-import {DISCOVERY_KIND} from "./types"
+import {MAX_ITEMS_PER_EVENT, normalizeAnnouncementEvent} from "./normalize"
+import {DISCOVERY_KIND, OVERLAY_ID} from "./types"
 
 const author = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
 const target = nip19.npubEncode(author)
-const other = nip19.npubEncode("b".repeat(64))
+const other = "b".repeat(64)
+const address = (pubkey: string) => `${DISCOVERY_KIND}:${pubkey}:${OVERLAY_ID}`
 
 // The relay client verifies signatures before the index receives an event.
-function advert(sequence: number, npub = target, alias = "Library", key = "a"): Event {
+function advert(sequence: number, pubkey = author, addr = "library.example:2121"): Event {
   return {
-    id: sequence.toString(16).padStart(64, "0"), pubkey: author, sig: "", kind: DISCOVERY_KIND,
-    created_at: sequence, content: "",
-    tags: [["d", key], ["npub", npub], ["alias", alias], ["service", "https", "443", "/books"]],
+    id: sequence.toString(16).padStart(64, "0"), pubkey, sig: "", kind: DISCOVERY_KIND,
+    created_at: sequence, tags: [["d", OVERLAY_ID]],
+    content: JSON.stringify({identifier: OVERLAY_ID, version: 1, endpoints: [{transport: "udp", addr}]}),
   }
 }
 
@@ -30,47 +32,65 @@ afterEach(() => {
 })
 
 describe("incremental directory index", () => {
-  it("counts new listings once and updates the previous and new targets of a replacement", () => {
+  it("counts new listings once and updates only the affected node on replacement", () => {
     const index = new DirectoryIndex()
-    const third = nip19.npubEncode("c".repeat(64))
-    expect(index.ingest(advert(1))).toBe(2)
+    expect(index.ingest(advert(1))).toBe(1)
     expect(index.ingest(advert(1))).toBe(0)
     expect(index.revision).toBe(1)
-    expect(index.ingest(advert(2, third, "Garden", "b"))).toBe(2)
-    const unchanged = index.entries.get(third)
-    expect(index.ingest(advert(3, other, "Bakery"))).toBe(2)
-    expect(index.entries.get(third)).toBe(unchanged)
-    expect(index.entries.has(target)).toBe(false)
+    expect(index.ingest(advert(2, other, "garden.example:2121"))).toBe(1)
+    const unchanged = index.entries.get(nip19.npubEncode(other))
+    expect(index.ingest(advert(3, author, "bakery.example:2121"))).toBe(0)
+    expect(index.entries.get(nip19.npubEncode(other))).toBe(unchanged)
     expect(index.search("Library")).toEqual([])
-    expect(index.search("Bakery", author, ["services"])).toMatchObject([
-      {npub: other, url: `https://${other}.fips:443/books`, announcedByViewer: true},
-    ])
-    expect(index.ingest(advert(4, other, "Coffee"))).toBe(0)
+    expect(index.search("Bakery", ["nodes"])).toMatchObject([{npub: target, overlayEndpoints: "UDP bakery.example:2121"}])
+    expect(index.search("Bakery", ["services"])).toEqual([])
+    expect(index.ingest(advert(4, author, "coffee.example:2121"))).toBe(0)
     expect(index.revision).toBe(4)
     expect(index.search("Bakery")).toEqual([])
-    expect(index.search("Coffee", "d".repeat(64), ["nodes"])).toMatchObject([{announcedByViewer: false}])
+    expect(index.search("Coffee", ["nodes"])).toMatchObject([{npub: target}])
+  })
+
+  it("never allocates records or revision markers for unsupported kind 37195 addresses", async () => {
+    const index = new DirectoryIndex()
+    const old = [["npub", target], ["service", "https", "443", "/books"]]
+    for (const tags of [
+      [], old, [["d", "catalog"], ...old], [["d", "catalog"], ...old, ["d", OVERLAY_ID]],
+      [["d", "unrelated"]], [["d", "catalog"], ["note", "x".repeat(32_769)]],
+    ]) {
+      expect(index.ingest({...advert(1), tags})).toBe(0)
+    }
+    expect(index.records.active.size).toBe(0)
+    expect(index.records.removed.size).toBe(0)
+    expect(index.revision).toBe(0)
+    expect(index.search("")).toEqual([])
+    const write = vi.spyOn(db.meta, "put")
+    await index.flush()
+    expect(write).not.toHaveBeenCalled()
   })
 
   it("uses the lowest event ID for equal timestamps in either arrival order", () => {
     for (const order of [[3, 5], [5, 3]]) {
       const index = new DirectoryIndex()
       for (const sequence of order) index.ingest({...advert(sequence), created_at: 4})
-      expect(index.entries.get(target)?.canonicalEventId).toBe(advert(3).id)
+      expect(index.records.active.get(address(author))?.eventId).toBe(advert(3).id)
       expect(index.ingest(advert(2))).toBe(0)
     }
   })
 
   it("keeps the surviving source of a shared listing after the owner withdraws it", () => {
     const index = new DirectoryIndex()
-    const mention = {...post(2), pubkey: "b".repeat(64)}
-    expect(index.ingest(advert(1))).toBe(2)
+    const key = generateSecretKey()
+    const now = Math.floor(Date.now() / 1000)
+    const owner = signedServices(key, now, [{name: "Library", protocol: "https", port: 443, path: "/books"}])
+    const mention = {...post(2), content: `https://${nip19.npubEncode(owner.pubkey)}.fips/books`}
+    expect(index.ingest(owner)).toBe(1)
     expect(index.ingest(mention)).toBe(0)
     expect(index.ingest(mention)).toBe(0)
     expect(index.revision).toBe(2)
-    expect(index.search("", author, ["services"])[0].announcedByViewer).toBe(true)
-    index.ingest({...advert(3), tags: [["d", "a"]]})
-    expect(index.search("", author)).toMatchObject([{
-      announcedByViewer: false, canReannounce: false, badges: ["community mention"],
+    expect(index.search("", ["services"])[0].ownerService?.eventId).toBe(owner.id)
+    index.ingest(signedServices(key, now + 1, []))
+    expect(index.search("")).toMatchObject([{
+      badges: ["community mention"],
       postSources: [{eventId: mention.id, authorPubkey: mention.pubkey, createdAt: 2, owner: false}],
     }])
     expect(index.search("Library")).toEqual([])
@@ -99,45 +119,40 @@ describe("incremental directory index", () => {
     expect(index.revision).toBe(4)
   })
 
-  it("limits event size, service lists, overlay lists and post URLs", () => {
+  it("limits event size, overlay lists and post URLs", () => {
     const records = new DirectoryRecords()
     expect(records.apply({...post(1), content: post(1).content + "x".repeat(32_769)})).toBe(false)
     expect(records.apply({...advert(2), tags: [["d", "x".repeat(512)]]})).toBe(false)
     expect(records.removed.size).toBe(0)
     expect(records.apply({...advert(3), tags: [...advert(3).tags, Array(65).fill("a")]})).toBe(true)
     expect(records.active.size).toBe(0)
-    const event = advert(4)
     const items = Array.from({length: MAX_ITEMS_PER_EVENT + 1}, (_, i) => String(i + 1))
-    event.tags.push(...items.map((port) => ["service", "http", port]))
-    event.tags.push(...items.map((port) => ["transport", "udp", "test", port]))
-    records.apply(event)
     records.apply({
-      ...advert(5), tags: [["d", "fips-overlay-v1"]],
+      ...advert(5),
       content: JSON.stringify({
-        identifier: "fips-overlay-v1", version: 1,
+        identifier: OVERLAY_ID, version: 1,
         endpoints: items.map((addr) => ({transport: "tcp", addr})), signalRelays: items,
       }),
     })
     records.apply({...post(6), content: items.map((id) => `https://${target}.fips/${id}`).join(" ")})
-    const [human, overlay, website] = records.active.values()
-    expect(human.services).toHaveLength(MAX_ITEMS_PER_EVENT)
-    expect(human.transports).toHaveLength(MAX_ITEMS_PER_EVENT)
+    const [overlay, website] = records.active.values()
     expect(overlay.overlay?.endpoints).toHaveLength(MAX_ITEMS_PER_EVENT)
     expect(overlay.overlay?.signalRelays).toHaveLength(MAX_ITEMS_PER_EVENT)
     expect(website.services).toHaveLength(MAX_ITEMS_PER_EVENT)
   })
 
   it("accepts newer revisions at capacity without evicting records or removing replay protection", () => {
+    const eventId = advert(1).id
     const removed = Array.from({length: MAX_DIRECTORY_KEYS - 1}, (_, i) => ({
-      id: announcementKey(author, String(i)), eventId: advert(1).id, createdAt: 1,
+      id: address(i.toString(16).padStart(64, "0")), eventId, createdAt: 1,
     }))
     const records = new DirectoryRecords([], removed)
     expect(records.apply(advert(2))).toBe(true)
-    expect(records.apply(advert(3, other, "Other", "b"))).toBe(false)
+    expect(records.apply(advert(3, other))).toBe(false)
     expect(records.apply(post(4))).toBe(false)
     expect(records.apply({...advert(5), tags: [["d", "new"]]})).toBe(false)
-    expect(records.apply(advert(6, other))).toBe(true)
-    expect(records.apply(advert(7, target, "Restored", "0"))).toBe(true)
+    expect(records.apply(advert(6))).toBe(true)
+    expect(records.apply(advert(7, "0".repeat(64)))).toBe(true)
     expect(records.active.size).toBe(2)
     expect(records.removed.size).toBe(MAX_DIRECTORY_KEYS - 2)
   })
@@ -149,7 +164,7 @@ describe("incremental persistence", () => {
   it("only writes changed keys and retries the latest value after a transaction fails", async () => {
     const index = new DirectoryIndex()
     index.ingest(advert(1))
-    index.ingest(advert(2, other, "Other", "b"))
+    index.ingest(advert(2, other))
     await index.flush()
     const clear = vi.spyOn(db.announcements, "clear")
     const writes = vi.spyOn(db.announcements, "bulkPut")
@@ -159,7 +174,7 @@ describe("incremental persistence", () => {
     index.ingest(advert(3))
     vi.spyOn(db.meta, "put").mockImplementationOnce(() => { throw new Error("quota") })
     await expect(index.flush()).rejects.toThrow("quota")
-    expect((await db.announcements.get(announcementKey(author, "a")))?.createdAt).toBe(1)
+    expect((await db.announcements.get(address(author)))?.createdAt).toBe(1)
     index.ingest(advert(4))
     await index.flush()
     expect(clear).not.toHaveBeenCalled()
@@ -184,7 +199,7 @@ describe("incremental persistence", () => {
     const restored = new DirectoryIndex(announcements, syncState?.removed)
     expect(restored.ingest(advert(2))).toBe(0)
     expect(restored.search("")).toEqual([])
-    expect(restored.ingest(advert(4))).toBe(2)
+    expect(restored.ingest(advert(4))).toBe(1)
     await restored.flush()
     expect(await db.revisions.count()).toBe(0)
     expect((await db.announcements.toArray())[0].createdAt).toBe(4)
@@ -195,7 +210,7 @@ describe("incremental persistence", () => {
     index.ingest(advert(1))
     await index.flush()
     index.ingest({...advert(3), content: "x".repeat(32_769)})
-    index.ingest({...advert(4), tags: [...Array(256).fill(["t", "fips"]), ["d", "b"]]})
+    index.ingest({...advert(4, other), tags: [...Array(256).fill(["t", "fips"]), ["d", OVERLAY_ID]]})
     expect(index.entries.size).toBe(0)
     expect(index.ingest(advert(2))).toBe(0)
     await index.flush()
@@ -203,14 +218,32 @@ describe("incremental persistence", () => {
     const {announcements, syncState} = await loadDirectoryState()
     expect(announcements).toEqual([])
     expect(syncState?.removed).toEqual([
-      {id: announcementKey(author, "a"), eventId: advert(3).id, createdAt: 3},
-      {id: announcementKey(author, "b"), eventId: advert(4).id, createdAt: 4},
+      {id: address(author), eventId: advert(3).id, createdAt: 3},
+      {id: address(other), eventId: advert(4).id, createdAt: 4},
     ])
     const restored = new DirectoryIndex(announcements, syncState?.removed)
     expect(restored.ingest(advert(2))).toBe(0)
-    expect(restored.ingest(advert(1, other, "Other", "b"))).toBe(0)
+    expect(restored.ingest(advert(1, other))).toBe(0)
     expect(restored.search("")).toEqual([])
-    expect(restored.ingest(advert(5))).toBe(2)
+    expect(restored.ingest(advert(5))).toBe(1)
+  })
+
+  it("ignores legacy rows written by an older tab after the cache upgrade", async () => {
+    const row = {
+      authorPubkey: author, authorNpub: target, targetNpub: target, eventId: advert(1).id, createdAt: 1,
+      alias: "Legacy", services: [{name: "https", port: "443"}], tags: [["d", "catalog"], ["npub", target]],
+    }
+    await db.table("announcements").bulkPut([
+      {...row, id: `${author}:${target}`},
+      {...row, source: "announcement", id: `37195:${author}:catalog`},
+    ])
+    await db.revisions.put({id: `${address(author)}:catalog`, eventId: advert(2).id, createdAt: 2})
+    const {announcements, syncState} = await loadDirectoryState()
+    const index = new DirectoryIndex(announcements, syncState?.removed)
+    expect(index.records.active.size).toBe(0)
+    expect(index.records.removed.size).toBe(0)
+    expect(index.search("")).toEqual([])
+    expect(index.ingest(advert(3))).toBe(1)
   })
 
   it("rekeys old rows on hydration and persists the new key once", async () => {

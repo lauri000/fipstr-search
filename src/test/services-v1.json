@@ -1,0 +1,80 @@
+[
+  {
+    "id": "a663c8bbdd883bb3aae741476d82984be8051d6f22255848eb425457f4cab5fa",
+    "pubkey": "a531969b20c9c0f8d8a6af2c90058f394b82ca8510d9275b5df613419efcf4a2",
+    "created_at": 1800000000,
+    "kind": 37195,
+    "tags": [
+      [
+        "d",
+        "fips-services-v1"
+      ],
+      [
+        "protocol",
+        "fips-services-v1"
+      ],
+      [
+        "version",
+        "1"
+      ],
+      [
+        "expiration",
+        "1800086400"
+      ]
+    ],
+    "content": "{\"identifier\":\"fips-services-v1\",\"version\":1,\"services\":[{\"name\":\"Iris Chat\",\"description\":\"Group messaging\",\"protocol\":\"https\",\"port\":8443,\"path\":\"/chat/\"},{\"name\":\"Iris Relay\",\"protocol\":\"wss\",\"port\":7777,\"path\":\"/relay\"},{\"name\":\"Shell access\",\"protocol\":\"ssh\",\"port\":22}]}",
+    "sig": "849d9a74a8b558e24255fbc1c2187a1cb23ab6220e9b0608495416a136a523a57beaa0ecec1ab4b75fb81a1647c2c658821c45391b5b2291dd31911677718f90"
+  },
+  {
+    "id": "c1936a363020c6351de01dc5294684aa1fe0840ebfa1d9b42c51fdc67fd9319e",
+    "pubkey": "a531969b20c9c0f8d8a6af2c90058f394b82ca8510d9275b5df613419efcf4a2",
+    "created_at": 1800000001,
+    "kind": 37195,
+    "tags": [
+      [
+        "d",
+        "fips-services-v1"
+      ],
+      [
+        "protocol",
+        "fips-services-v1"
+      ],
+      [
+        "version",
+        "1"
+      ],
+      [
+        "expiration",
+        "1800086401"
+      ]
+    ],
+    "content": "{\"identifier\":\"fips-services-v1\",\"version\":1,\"services\":[{\"name\":\"New Chat\",\"protocol\":\"https\",\"port\":8443,\"path\":\"/chat/\"},{\"name\":\"Iris Relay\",\"protocol\":\"wss\",\"port\":7777,\"path\":\"/relay\"}]}",
+    "sig": "d4ae4d21710df6c01cceaced9a642e552eb0e553735df6e8a7a3eabe2318ff6b4adc7741446a7c870ae1e27b6f497cb19fecbdfad2027c27b148bac07eac671e"
+  },
+  {
+    "id": "b94e2d2bf68f7c2bf4babd855050c1b7302054df8008a071acc49d58a1ca58a3",
+    "pubkey": "a531969b20c9c0f8d8a6af2c90058f394b82ca8510d9275b5df613419efcf4a2",
+    "created_at": 1800000002,
+    "kind": 37195,
+    "tags": [
+      [
+        "d",
+        "fips-services-v1"
+      ],
+      [
+        "protocol",
+        "fips-services-v1"
+      ],
+      [
+        "version",
+        "1"
+      ],
+      [
+        "expiration",
+        "1800086402"
+      ]
+    ],
+    "content": "{\"identifier\":\"fips-services-v1\",\"version\":1,\"services\":[]}",
+    "sig": "d9843b2ecea0fc9cb9099e38195d4fd84e08cff35227d3cc910b3689543037fbd2133e6b79a79ef79edc8a6c84f8a86ce894815cf073b6745d7de1b1fb538d12"
+  }
+]

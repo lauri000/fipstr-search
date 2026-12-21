@@ -58,7 +58,7 @@ describe("original post details", () => {
     onTestFinished(service.start())
     await vi.waitFor(() => expect(service.getSnapshot().syncing).toBe(false))
     await tick(300)
-    const cards = service.search("", undefined, ["services"])
+    const cards = service.search("", ["services"])
     expect(cards).toHaveLength(2)
     const requests = () => client.read.mock.calls.filter(([, filters]) => filters.some((f) => f.ids || f.kinds?.includes(0)))
     expect(requests()).toEqual([])
@@ -76,9 +76,7 @@ describe("original post details", () => {
       [url, [{kinds: [0], authors: [post.pubkey], limit: 1}], false]))
     const cached = await loadDirectoryState()
     expect(cached.announcements).toHaveLength(1)
-    expect(cached.announcements[0].content).toEqual("")
     expect(JSON.stringify(cached)).not.toContain(post.content)
-    expect(client.publish).not.toHaveBeenCalled()
   })
 
   it("restores text from a duplicate discovery event without a revision or a second note read", async () => {

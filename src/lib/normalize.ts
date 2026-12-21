@@ -3,21 +3,20 @@ import {getExpirationTimestamp} from "applesauce-core/helpers/expiration"
 import type {Event} from "nostr-tools/pure"
 import * as nip19 from "nostr-tools/nip19"
 
+import {SERVICE_ID, serviceAdvert} from "./serviceAdvert"
 import {EXIT_KIND, parseExitAdvert, type ExitAdvert} from "./exitAdvert"
 import {
   DISCOVERY_KIND,
+  OVERLAY_ID,
   type AnnouncementRecord,
   type DirectoryEntry,
   type DiscoveryService,
-  type DiscoveryTransport,
   type OverlayAdvertRecord,
   type OverlayEndpoint,
-  type ResultKind,
   type SearchDocument,
 } from "./types"
 
 export const MAX_ITEMS_PER_EVENT = 32
-const FIPS_OVERLAY_IDENTIFIER = "fips-overlay-v1"
 const FIPS_OVERLAY_VERSION = 1
 const OVERLAY_TRANSPORTS = new Set(["udp", "tcp", "tor"])
 
@@ -37,63 +36,7 @@ function pickTagValue(tags: string[][], name: string) {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-function parseTaggedNpub(tags: string[][]) {
-  const npub = pickTagValue(tags, "npub")
-
-  if (!npub) {
-    return undefined
-  }
-
-  try {
-    const decoded = nip19.decode(npub)
-    return decoded.type === "npub" && decoded.data.length === 64 ? nip19.npubEncode(decoded.data) : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function parseTransports(tags: string[][]): DiscoveryTransport[] {
-  return tags
-    .filter((tag) => tag[0] === "transport" && tag.length >= 4)
-    .slice(0, MAX_ITEMS_PER_EVENT)
-    .map(([, protocol, addr, port]) => ({
-      protocol: protocol.trim(),
-      addr: addr.trim(),
-      port: port.trim(),
-    }))
-    .filter((transport) => transport.protocol && transport.addr && transport.port)
-}
-
 const DEFAULT_PORTS = new Map([["http", "80"], ["https", "443"], ["ws", "80"], ["wss", "443"]])
-
-function parseServices(tags: string[][]): DiscoveryService[] {
-  const services: DiscoveryService[] = []
-  for (const [tag, label, third, fourth, fifth] of tags) {
-    if (services.length === MAX_ITEMS_PER_EVENT) break
-    if (tag !== "service" || !label?.trim() || !third) continue
-
-    // Legacy tags have just a name and port. A protocol may be the name
-    // itself or a separate field. A port alone never implies a protocol.
-    const name = label.trim()
-    const portFirst = /^\d+$/.test(third.trim())
-    const port = (portFirst ? third : fourth)?.trim()
-    if (!port || !/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) continue
-
-    const extra = (portFirst ? fourth : third)?.trim()
-    const hasProtocol = extra && !extra.startsWith("/")
-    const protocol = hasProtocol ? extra.toLowerCase() : name.toLowerCase()
-    const path = (hasProtocol ? fifth : extra)?.trim()
-    if (path && (!path.startsWith("/") || /[\\\s\p{Cc}]/u.test(path))) continue
-
-    services.push({
-      name,
-      protocol: hasProtocol || DEFAULT_PORTS.has(protocol) ? protocol : undefined,
-      port: String(Number(port)),
-      path: path || undefined,
-    })
-  }
-  return services
-}
 
 function isExpired(expiresAt: number | undefined, currentSecs = nowSecs()) {
   return typeof expiresAt === "number" && expiresAt <= currentSecs
@@ -138,13 +81,9 @@ function parseOverlayEndpoints(value: unknown): OverlayEndpoint[] {
 
 function formatServices(services: DiscoveryService[]) {
   return services.map(({name, protocol, port, path}) => {
-    const label = protocol && protocol !== name.toLowerCase() ? `${name} (${protocol})` : name
+    const label = protocol !== name.toLowerCase() ? `${name} (${protocol})` : name
     return `${label}${port ? `:${port}` : ""}${path ?? ""}`
   }).join(", ")
-}
-
-function formatTransports(transports: DiscoveryTransport[]) {
-  return transports.map((transport) => `${transport.protocol} ${transport.addr}:${transport.port}`).join(", ")
 }
 
 function formatOverlayEndpoint(endpoint: OverlayEndpoint) {
@@ -161,11 +100,7 @@ function formatOverlayEndpoints(endpoints: OverlayEndpoint[]) {
   return endpoints.map(formatOverlayEndpoint).join(" · ")
 }
 
-function collectOverlayCapabilities(overlay?: OverlayAdvertRecord) {
-  if (!overlay) {
-    return []
-  }
-
+function collectOverlayCapabilities(overlay: OverlayAdvertRecord) {
   const capabilities = new Set<string>()
 
   for (const endpoint of overlay.endpoints) {
@@ -187,32 +122,12 @@ function buildOverlaySummary(overlay: OverlayAdvertRecord) {
   return `Overlay endpoints: ${formatOverlayEndpoints(overlay.endpoints)}`
 }
 
-function buildSummary(
-  services: DiscoveryService[],
-  transports: DiscoveryTransport[],
-) {
-  const details = [
-    services.length > 0 ? `Services: ${formatServices(services)}` : undefined,
-    transports.length > 0 ? `Transports: ${formatTransports(transports)}` : undefined,
-  ].filter(Boolean)
-
-  if (details.length > 0) {
-    return details.join(" · ")
-  }
-
-  return "Directory announcement"
-}
-
-function buildBadges(hasAnnouncement: boolean, overlay?: OverlayAdvertRecord) {
-  return [
-    hasAnnouncement ? "announcement" : undefined,
-    overlay ? "self-advert" : undefined,
-    ...collectOverlayCapabilities(overlay),
-  ].filter((badge): badge is string => Boolean(badge))
-}
-
-export function announcementKey(authorPubkey: string, discriminator: string, kind = DISCOVERY_KIND) {
-  return createReplaceableAddress(kind, authorPubkey, discriminator)
+// Only addresses still read by the directory need replay protection.
+export function isDirectoryAddress(id: string) {
+  const [kind, pubkey, identifier, extra] = id.split(":", 4)
+  if (extra !== undefined || !/^[0-9a-f]{64}$/.test(pubkey)) return false
+  if (kind === String(EXIT_KIND)) return identifier === "fips-exit"
+  return kind === String(DISCOVERY_KIND) && (identifier === OVERLAY_ID || identifier === SERVICE_ID)
 }
 
 export function isRecordNewer(
@@ -226,43 +141,10 @@ export function isRecordNewer(
   return candidate.eventId < current.eventId
 }
 
-function normalizeTaggedAnnouncementEvent(event: Event): AnnouncementRecord | null {
-  const targetNpub = parseTaggedNpub(event.tags)
-
-  if (!targetNpub) {
-    return null
-  }
-
-  const authorNpub = nip19.npubEncode(event.pubkey)
-  const discriminator = getReplaceableIdentifier(event)
-  const alias = pickTagValue(event.tags, "alias")
-  const services = parseServices(event.tags)
-  const transports = parseTransports(event.tags)
-  const summary = buildSummary(services, transports)
-
-  return {
-    id: getEventUID(event),
-    source: "announcement",
-    authorPubkey: event.pubkey,
-    authorNpub,
-    targetNpub,
-    eventId: event.id,
-    createdAt: event.created_at,
-    discriminator,
-    alias,
-    content: event.content,
-    summary,
-    transports,
-    services,
-    tags: event.tags.map((tag) => [...tag]),
-    expiresAt: getExpirationTimestamp(event),
-  }
-}
-
 function normalizeOverlayAdvertEvent(event: Event, currentSecs = nowSecs()): AnnouncementRecord | null {
   const discriminator = getReplaceableIdentifier(event)
 
-  if (discriminator !== FIPS_OVERLAY_IDENTIFIER) {
+  if (discriminator !== OVERLAY_ID) {
     return null
   }
 
@@ -286,7 +168,7 @@ function normalizeOverlayAdvertEvent(event: Event, currentSecs = nowSecs()): Ann
 
   const advert = parsed as Record<string, unknown>
 
-  if (advert.identifier !== FIPS_OVERLAY_IDENTIFIER || advert.version !== FIPS_OVERLAY_VERSION) {
+  if (advert.identifier !== OVERLAY_ID || advert.version !== FIPS_OVERLAY_VERSION) {
     return null
   }
 
@@ -298,7 +180,7 @@ function normalizeOverlayAdvertEvent(event: Event, currentSecs = nowSecs()): Ann
 
   const authorNpub = nip19.npubEncode(event.pubkey)
   const overlay: OverlayAdvertRecord = {
-    protocol: pickTagValue(event.tags, "protocol") ?? FIPS_OVERLAY_IDENTIFIER,
+    protocol: pickTagValue(event.tags, "protocol") ?? OVERLAY_ID,
     version: pickTagValue(event.tags, "version") ?? String(FIPS_OVERLAY_VERSION),
     endpoints,
     signalRelays: parseStringArray(advert.signalRelays),
@@ -315,11 +197,7 @@ function normalizeOverlayAdvertEvent(event: Event, currentSecs = nowSecs()): Ann
     eventId: event.id,
     createdAt: event.created_at,
     discriminator,
-    content: event.content,
-    summary: buildOverlaySummary(overlay),
-    transports: [],
     services: [],
-    tags: event.tags.map((tag) => [...tag]),
     expiresAt,
     overlay,
   }
@@ -340,11 +218,7 @@ export function normalizeAnnouncementEvent(event: Event, currentSecs = nowSecs()
       createdAt: event.created_at,
       discriminator: "fips-exit",
       alias: exit.name || "FIPS exit",
-      summary: exit.about,
-      content: "",
       services: [],
-      transports: [],
-      tags: [],
       expiresAt: exit.expiresAt,
       exit,
     }
@@ -354,132 +228,40 @@ export function normalizeAnnouncementEvent(event: Event, currentSecs = nowSecs()
     return null
   }
 
-  if (getReplaceableIdentifier(event) === FIPS_OVERLAY_IDENTIFIER) return normalizeOverlayAdvertEvent(event, currentSecs)
-  if (isExpired(getExpirationTimestamp(event), currentSecs)) return null
-  return normalizeTaggedAnnouncementEvent(event)
+  if (getReplaceableIdentifier(event) === SERVICE_ID) return serviceAdvert(event, currentSecs)
+  return normalizeOverlayAdvertEvent(event, currentSecs)
 }
 
-// Re-key pre-tab Dexie records from their original tags. Ignore the synthetic
-// HTTP URL and summary saved by older clients.
-export function normalizeCachedAnnouncementRecord(record: AnnouncementRecord): AnnouncementRecord {
-  if (record.source === "exit" || record.source === "post") return record
-  const tags = record.tags ?? []
-  const event = {
-    kind: DISCOVERY_KIND, id: record.eventId, pubkey: record.authorPubkey,
-    created_at: record.createdAt, content: record.content, tags,
-  }
-  const discriminator = tags.some(([key]) => key === "d") ? getReplaceableIdentifier(event) : record.discriminator ?? ""
+// Earlier caches keyed overlays by target and kept expiry in the overlay itself.
+// A retired record can still arrive from a tab running an older build.
+export function normalizeCachedAnnouncementRecord(record: AnnouncementRecord): AnnouncementRecord | null {
+  if (record.source === "exit" || record.source === "post" || record.source === "owner") return record
+  if (record.source !== "overlay" || !record.overlay) return null
   return {
     ...record,
-    source: record.source ?? "announcement",
-    id: announcementKey(record.authorPubkey, discriminator),
-    services: tags.some(([key]) => key === "service") ? parseServices(tags) : record.services ?? [],
-    transports: record.transports ?? [],
-    tags,
-    expiresAt: record.expiresAt ?? record.overlay?.expiresAt ?? getExpirationTimestamp(event),
+    id: createReplaceableAddress(DISCOVERY_KIND, record.authorPubkey, OVERLAY_ID),
+    expiresAt: record.expiresAt ?? record.overlay.expiresAt,
   }
-}
-
-function chooseCanonicalAnnouncement(announcements: AnnouncementRecord[]) {
-  if (announcements.length === 0) {
-    return undefined
-  }
-
-  const selfAnnouncements = announcements.filter((announcement) => announcement.authorNpub === announcement.targetNpub)
-  const candidates = selfAnnouncements.length > 0 ? selfAnnouncements : announcements
-
-  return candidates.reduce<AnnouncementRecord | undefined>((current, candidate) => {
-    if (!current) {
-      return candidate
-    }
-
-    return isRecordNewer(candidate, current) ? candidate : current
-  }, undefined)
 }
 
 function serviceKey(npub: string, service: DiscoveryService) {
-  const {name, protocol, port, path} = service
-  const effectivePort = port ? String(Number(port)) : DEFAULT_PORTS.get(protocol ?? "") || ""
-  return JSON.stringify([npub, protocol ?? name.toLowerCase(), effectivePort, path || "/"])
+  const {protocol, port, path} = service
+  const effectivePort = port ? String(Number(port)) : DEFAULT_PORTS.get(protocol)
+  const suffix = path ?? (DEFAULT_PORTS.has(protocol) ? "/" : "")
+  return JSON.stringify([npub, protocol, effectivePort, suffix])
 }
 
 function endpoint(npub: string, service: DiscoveryService) {
   const {protocol, port, path} = service
-  if (!protocol || !DEFAULT_PORTS.has(protocol)) return undefined
-  return `${protocol}://${npub}.fips${port ? `:${port}` : ""}${path || "/"}`
-}
-
-function uniqueServices(npub: string, records: AnnouncementRecord[]) {
-  const unique = new Map<string, DiscoveryService>()
-  for (const record of records) {
-    for (const item of record.services) unique.set(serviceKey(npub, item), item)
-  }
-  return [...unique.values()]
-}
-
-function buildEntry(
-  kind: ResultKind,
-  id: string,
-  records: AnnouncementRecord[],
-  endpoints?: ListingSources,
-): DirectoryEntry {
-  const human = records.filter((record) => record.source === "announcement")
-  const posts = records.filter((record) => record.source === "post")
-  const canonical = chooseCanonicalAnnouncement(human) ?? chooseCanonicalAnnouncement(posts) ?? records[0]
-  const npub = canonical.targetNpub
-  const overlay = records.find((record) => record.source === "overlay")?.overlay
-  const announcerPubkeys = [...new Set(human.map((record) => record.authorPubkey))].sort()
-  const hasAnnouncement = human.length > 0
-  const postSources = posts.map(({eventId, authorPubkey, authorNpub, createdAt}) => ({
-    eventId, authorPubkey, createdAt, owner: authorNpub === npub,
-  })).sort((a, b) => b.createdAt - a.createdAt || a.eventId.localeCompare(b.eventId))
-  const badges = buildBadges(hasAnnouncement, overlay)
-  if (postSources.some((post) => post.owner)) badges.push("owner-signed post")
-  if (postSources.some((post) => !post.owner)) badges.push("community mention")
-  if (endpoints && human.some((record) => record.authorNpub === npub)) badges.push("owner-signed announcement")
-  let service = endpoints?.get(canonical)
-  // Group implicit and explicit defaults together, but retain an advertised port.
-  if (service && !service.port && endpoints) {
-    service = [...endpoints.values()].find((item) => item?.port) ?? service
-  }
-  const services = service ? [service] : uniqueServices(npub, human)
-  const summary = [
-    hasAnnouncement ? buildSummary(services, canonical.transports) : undefined,
-    overlay ? buildOverlaySummary(overlay) : undefined,
-  ].filter(Boolean).join(" · ")
-
-  // One author can both announce a service and mention it in many notes.
-  // Count that key once, and use signed event times instead of relay arrival order.
-  const sourceCount = new Set(records.map((record) => record.authorPubkey)).size
-  const lastSeenAt = records.reduce((latest, record) => Math.max(latest, record.createdAt), 0)
-
-  return {
-    id,
-    kind,
-    sourceCount,
-    lastSeenAt,
-    npub,
-    alias: canonical.alias ?? (posts.length ? `${service?.protocol?.toUpperCase()} service` : undefined),
-    summary,
-    transports: canonical.transports,
-    services,
-    tags: canonical.tags,
-    content: canonical.content,
-    url: service && endpoint(npub, service),
-    announcementCount: announcerPubkeys.length,
-    announcerPubkeys,
-    canonicalAnnouncementId: canonical.id,
-    canonicalEventId: canonical.eventId,
-    canonicalAuthorPubkey: canonical.authorPubkey,
-    hasAnnouncement,
-    hasOverlayAdvert: Boolean(overlay),
-    canReannounce: hasAnnouncement,
-    announcementServices: hasAnnouncement && (canonical.services.length > 1 || canonical.services.length !== services.length)
-      ? formatServices(canonical.services) || "No services"
-      : undefined,
-    badges,
-    postSources: postSources.length ? postSources : undefined,
-    overlay,
+  if (!DEFAULT_PORTS.has(protocol)) return undefined
+  const value = `${protocol}://${npub}.fips${port ? `:${port}` : ""}${path || "/"}`
+  try {
+    const url = new URL(value)
+    const effective = url.port || DEFAULT_PORTS.get(protocol)
+    if (url.protocol === protocol + ":" && url.hostname === npub + ".fips"
+      && effective === (port || DEFAULT_PORTS.get(protocol)) && !url.username && !url.password) return value
+  } catch {
+    return undefined
   }
 }
 
@@ -498,27 +280,62 @@ export type ListingSources = Map<AnnouncementRecord, DiscoveryService | undefine
 export function listingsFor(record: AnnouncementRecord) {
   const listings = new Map<string, DiscoveryService | undefined>()
   if (record.source === "exit") listings.set(record.id, undefined)
-  if (record.source === "overlay" || record.source === "announcement") listings.set(record.targetNpub, undefined)
-  for (const service of record.services) {
-    const key = serviceKey(record.targetNpub, service)
-    if (!listings.get(key)?.port) listings.set(key, service)
+  if (record.source === "overlay") listings.set(record.targetNpub, undefined)
+  if (record.source === "owner" || record.source === "post") {
+    for (const service of record.services) {
+      const key = serviceKey(record.targetNpub, service)
+      if (!listings.get(key)?.port) listings.set(key, service)
+    }
   }
   return listings
 }
 
 export function buildListing(id: string, sources: ListingSources): DirectoryEntry {
   const records = [...sources.keys()]
-  const {exit, targetNpub} = records[0]
+  const {targetNpub: npub, overlay, exit, alias, createdAt} = records[0]
+  // An exit or overlay has just one signer. Only services can have multiple sources.
   if (exit) {
-    return {...buildEntry("exits", id, records), exit, summary: exit.about, badges: exitBadges(exit)}
+    return {
+      id, kind: "exits", npub, alias, exit, summary: exit.about, badges: exitBadges(exit),
+      services: [], sourceCount: 1, lastSeenAt: createdAt,
+    }
   }
-  return id === targetNpub
-    ? buildEntry("nodes", id, records)
-    : buildEntry("services", id, records, sources)
-}
+  if (overlay) {
+    return {
+      id, kind: "nodes", npub, overlay, summary: buildOverlaySummary(overlay),
+      badges: ["self-advert", ...collectOverlayCapabilities(overlay)],
+      services: [], sourceCount: 1, lastSeenAt: createdAt,
+    }
+  }
 
-export function getNodeTitle(node: DirectoryEntry) {
-  return node.alias ?? node.npub
+  const owner = records.find(record => record.source === "owner")
+  const advertised = owner && sources.get(owner)
+  // Group implicit and explicit defaults together, but retain an advertised port.
+  const service = advertised ?? [...sources.values()].find(item => item?.port) ?? sources.get(records[0])!
+  const postSources = records.filter(record => record.source === "post")
+    .map(({eventId, authorPubkey, authorNpub, createdAt}) => ({
+      eventId, authorPubkey, createdAt, owner: authorNpub === npub,
+    })).sort((a, b) => b.createdAt - a.createdAt || a.eventId.localeCompare(b.eventId))
+  const badges = []
+  if (postSources.some(post => post.owner)) badges.push("owner-signed post")
+  if (postSources.some(post => !post.owner)) badges.push("community mention")
+
+  return {
+    id, kind: "services", npub,
+    alias: advertised?.name ?? `${service.protocol.toUpperCase()} service`,
+    summary: advertised?.description ?? "",
+    services: [service],
+    url: endpoint(npub, service),
+    ownerService: owner && advertised ? {
+      ...advertised, signer: owner.authorPubkey, eventId: owner.eventId,
+      createdAt: owner.createdAt, expiresAt: owner.expiresAt!,
+    } : undefined,
+    postSources: postSources.length ? postSources : undefined,
+    badges,
+    // The node key may also have posted about this service.
+    sourceCount: new Set(records.map(record => record.authorPubkey)).size,
+    lastSeenAt: records.reduce((latest, record) => Math.max(latest, record.createdAt), 0),
+  }
 }
 
 export function toSearchDocument(node: DirectoryEntry): SearchDocument {
@@ -532,22 +349,19 @@ export function toSearchDocument(node: DirectoryEntry): SearchDocument {
     kind: node.kind,
     sourceCount: node.sourceCount,
     lastSeenAt: node.lastSeenAt,
-    title: getNodeTitle(node),
+    title: node.alias ?? node.npub,
     alias: node.alias ?? "",
     summary: node.summary,
     services: formatServices(node.services),
-    transports: formatTransports(node.transports),
     npub: node.npub,
     host: `${node.npub}.fips`,
     url: node.kind === "services" ? node.url : undefined,
-    announcementCount: node.announcementCount,
     exit: node.exit,
     overlayEndpoints,
     overlayRelays,
     capabilities,
     protocol: protocol || node.services.map((service) => service.protocol).join(" "),
-    canReannounce: node.canReannounce,
-    announcementServices: node.announcementServices,
+    ownerService: node.ownerService,
     postSources: node.postSources,
     badges: [...node.badges],
   }

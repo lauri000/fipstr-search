@@ -25,7 +25,9 @@ function fixture(kind: number, tags: string[][], overrides: Partial<Event> = {})
 }
 const report = (url: string, tags: string[][] = []) =>
   fixture(30166, [["d", url], ["rtt-read", "1"], ...tags], {pubkey: MONITOR_KEYS[0]})
-const advert = fixture(37195, [["d", "library"], ["npub", target], ["service", "https", "443"]])
+const advert = fixture(37195, [["d", "fips-overlay-v1"]], {
+  content: JSON.stringify({identifier: "fips-overlay-v1", version: 1, endpoints: [{transport: "udp", addr: "nat"}]}),
+})
 const relayList = fixture(10002, [["r", outbox, "write"], ["r", base], ["r", "wss://localhost"]])
 
 let run: Discovery
@@ -36,7 +38,7 @@ let close: ReturnType<typeof vi.fn>
 let cached: Awaited<ReturnType<typeof cache.loadDiscovery>>
 const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 function start(expanded = true) {
-  run = new Discovery({read, close, publish: vi.fn(), backoff: () => 0}, index,
+  run = new Discovery({read, close, backoff: () => 0}, index,
     {relays: [base], expanded, isolated: false}, vi.fn(), failed)
   run.start()
 }
@@ -90,7 +92,7 @@ describe("relay sessions", () => {
     await tick(4999)
     expect(failed).toHaveBeenCalled()
     expect(visits(base)).toHaveLength(1)
-    expect(index.entries.size).toBe(2)
+    expect(index.entries.size).toBe(1)
     await tick(1)
     expect(visits(base)).toHaveLength(2)
     expect(run.history.get(base)?.responded).toBe(true)
@@ -157,12 +159,17 @@ describe("relay sessions", () => {
       : keep ? live : eose)
     start()
     await tick(3000)
-    expect(visits(extra)[0].every((f) => f.since === check.since)).toBe(true)
-    expect(run.history.get(extra)).toMatchObject({added: 2, totalAdded: 2})
+    const first = visits(extra)[0]
+    expect(first.find(f => f["#d"]?.includes("fips-services-v1"))).toEqual({
+      kinds: [37195], "#d": ["fips-services-v1"], limit: 250,
+    })
+    expect(first.filter(f => !f["#d"]?.includes("fips-services-v1")).every(f => f.since === check.since)).toBe(true)
+    expect(visits(extra)[1].every(f => f.since === now - 120)).toBe(true)
+    expect(run.history.get(extra)).toMatchObject({added: 1, totalAdded: 1})
     expect(updates.observed).toBe(true)
     await tick(15 * MINUTE)
     expect(updates.observed).toBe(false)
-    expect(run.history.get(extra)?.totalAdded).toBe(2)
+    expect(run.history.get(extra)?.totalAdded).toBe(1)
     expect(visits(extra).length).toBeGreaterThanOrEqual(3)
   })
 
@@ -208,8 +215,7 @@ describe("relay sessions", () => {
     cached.monitors.push(report(extra, [["expiration", String(now + 1)]]), report(other, [["expiration", String(now + 4)]]))
     const held = new Subject<Event>()
     read.mockImplementation((url, _batch, keep) => {
-      if (url === other) return keep ? concat(eose, held) : concat(of({...advert, id: "c".repeat(64),
-        tags: [["d", "other"], ["npub", target], ["service", "ssh", "22"]]}), eose)
+      if (url === other) return keep ? concat(eose, held) : concat(of({...advert, id: "c".repeat(64), pubkey: "b".repeat(64)}), eose)
       return keep ? live : eose
     })
     start()

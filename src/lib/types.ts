@@ -1,21 +1,14 @@
-import type {Event} from "nostr-tools"
 import type {ExitAdvert} from "./exitAdvert"
 
 export const DISCOVERY_KIND = 37_195
+export const OVERLAY_ID = "fips-overlay-v1"
 
 export type ResultKind = "services" | "exits" | "nodes"
 
-export type DirectoryRecordSource = "announcement" | "overlay" | "exit"
-
-export type DiscoveryTransport = {
-  protocol: string
-  addr: string
-  port: string
-}
-
 export type DiscoveryService = {
   name: string
-  protocol?: string
+  description?: string
+  protocol: string
   port: string
   path?: string
 }
@@ -45,7 +38,7 @@ export type PostSource = {
 
 export type AnnouncementRecord = {
   id: string
-  source: DirectoryRecordSource | "post"
+  source: "owner" | "overlay" | "exit" | "post"
   authorPubkey: string
   authorNpub: string
   targetNpub: string
@@ -53,11 +46,7 @@ export type AnnouncementRecord = {
   createdAt: number
   discriminator?: string
   alias?: string
-  content: string
-  summary: string
-  transports: DiscoveryTransport[]
   services: DiscoveryService[]
-  tags: string[][]
   expiresAt?: number
   exit?: ExitAdvert
   overlay?: OverlayAdvertRecord
@@ -68,52 +57,40 @@ type Evidence = {
   lastSeenAt: number
 }
 
-export type DirectoryEntry = Evidence & {
+type ServiceEvidence = {
+  ownerService?: DiscoveryService & {eventId: string; createdAt: number; expiresAt: number; signer: string}
+}
+
+export type DirectoryEntry = Evidence & ServiceEvidence & {
   id: string
   kind: ResultKind
   npub: string
   alias?: string
   summary: string
-  transports: DiscoveryTransport[]
   services: DiscoveryService[]
-  tags: string[][]
-  content: string
   url?: string
-  announcementCount: number
-  announcerPubkeys: string[]
-  canonicalAnnouncementId: string
-  canonicalEventId: string
-  canonicalAuthorPubkey: string
-  hasAnnouncement: boolean
-  hasOverlayAdvert: boolean
-  canReannounce: boolean
   postSources?: PostSource[]
-  announcementServices?: string
   badges: string[]
   exit?: ExitAdvert
   overlay?: OverlayAdvertRecord
 }
 
-type ResultFields = {
+type ResultFields = ServiceEvidence & {
   id: string
   kind: ResultKind
   title: string
   alias: string
   summary: string
   services: string
-  transports: string
   npub: string
   host: string
   url?: string
-  announcementCount: number
   exit?: ExitAdvert
   overlayEndpoints: string
   overlayRelays: string
   capabilities: string
   protocol: string
-  canReannounce: boolean
   postSources?: PostSource[]
-  announcementServices?: string
   badges: string[]
 }
 
@@ -121,7 +98,6 @@ export type SearchDocument = ResultFields & Evidence
 
 export type DirectorySearchResult = ResultFields & {
   score?: number
-  announcedByViewer: boolean
 }
 
 export type DirectorySnapshot = {
@@ -136,7 +112,7 @@ export type DirectorySnapshot = {
   isolated?: boolean
 }
 
-export type Revision = Pick<AnnouncementRecord, "id" | "createdAt" | "eventId">
+export type Revision = Pick<AnnouncementRecord, "id" | "createdAt" | "eventId"> & {revalidate?: boolean}
 
 export type SyncState = {
   removed?: Revision[]
@@ -149,38 +125,11 @@ export type MetaRecord = {
   updatedAt: number
 }
 
-export type UnsignedDiscoveryEvent = Pick<Event, "kind" | "created_at" | "tags" | "content">
-
-export type PublishSigner = {
-  method: "nip07"
-  pubkey: string
-  npub: string
-  signEvent: (event: UnsignedDiscoveryEvent) => Promise<Event>
-}
-
-export type AuthSnapshot = {
-  status: "anonymous" | "authenticating" | "authenticated"
-  extensionAvailable: boolean
-  error?: string
-  pubkey?: string
-  npub?: string
-  method?: PublishSigner["method"]
-}
-
 export type DirectoryRuntime = {
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => DirectorySnapshot
-  search: (query: string, viewerPubkey?: string, kinds?: readonly ResultKind[]) => DirectorySearchResult[]
+  search: (query: string, kinds?: readonly ResultKind[]) => DirectorySearchResult[]
   watchPost?: (source: PostSource, listener: (details: PostDetails) => void) => () => void
   start: () => () => void
-  reannounce: (resultId: string, signer: PublishSigner) => Promise<void>
   updateRelays: (relays: string[], expanded?: boolean) => Promise<void>
-}
-
-export type AuthRuntime = {
-  subscribe: (listener: () => void) => () => void
-  getSnapshot: () => AuthSnapshot
-  connectWithExtension: () => Promise<void>
-  getSigner: () => PublishSigner | null
-  logout: () => void
 }

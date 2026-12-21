@@ -23,8 +23,7 @@ const exit: ExitAdvert = {
 }
 const result: DirectorySearchResult = {
   id: "exit-1", kind: "exits", npub, host: `${npub}.fips`, exit, title: exit.name, alias: exit.name, summary: exit.about,
-  services: "exit", transports: "", overlayEndpoints: "", overlayRelays: "", capabilities: "", protocol: "",
-  announcementCount: 0, announcedByViewer: false, canReannounce: false,
+  services: "exit", overlayEndpoints: "", overlayRelays: "", capabilities: "", protocol: "",
   badges: ["exit", "FI", "paid", "100 Mbit/s", "2000000 msat/GB"],
 }
 
@@ -32,7 +31,7 @@ function renderDirectory() {
   const snapshot = {
     status: "Loaded", hydrated: true, syncing: false, relays: ["wss://directory.example/"],
   }
-  const search = vi.fn<DirectoryRuntime["search"]>((query, _pubkey, kinds) =>
+  const search = vi.fn<DirectoryRuntime["search"]>((query, kinds) =>
     (!kinds?.length || kinds.includes("exits")) && exit.name.includes(query) ? [result] : [],
   )
   const service: DirectoryRuntime = {
@@ -40,7 +39,6 @@ function renderDirectory() {
     start: () => () => undefined,
     getSnapshot: () => snapshot,
     search,
-    reannounce: vi.fn(),
     updateRelays: vi.fn(),
   }
   render(<App service={service} />)
@@ -61,15 +59,15 @@ describe("Exit discovery", () => {
     const input = screen.getByRole("searchbox")
     expect(screen.getByRole("heading", {name: exit.name})).toBeInTheDocument()
     fireEvent.click(exits)
-    expect(service.search).toHaveBeenLastCalledWith("", undefined, ["exits"])
+    expect(service.search).toHaveBeenLastCalledWith("", ["exits"])
     expect(screen.getByRole("heading", {name: exit.name})).toBeInTheDocument()
     fireEvent.change(input, {target: {value: "  other "}})
-    expect(service.search).toHaveBeenLastCalledWith("other", undefined, ["exits"])
+    expect(service.search).toHaveBeenLastCalledWith("other", ["exits"])
     expect(screen.getByText("No matching exits.")).toBeInTheDocument()
     fireEvent.click(nodes)
-    expect(service.search).toHaveBeenLastCalledWith("other", undefined, ["exits", "nodes"])
+    expect(service.search).toHaveBeenLastCalledWith("other", ["exits", "nodes"])
     fireEvent.click(all)
-    expect(service.search).toHaveBeenLastCalledWith("other", undefined, [])
+    expect(service.search).toHaveBeenLastCalledWith("other", [])
     expect(input).toHaveValue("  other ")
     expect(exits).toHaveAttribute("aria-pressed", "false")
     expect(nodes).toHaveAttribute("aria-pressed", "false")
@@ -80,7 +78,7 @@ describe("Exit discovery", () => {
   it("shows terms and expiry, with copying as the only exit action", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal("navigator", {clipboard: {writeText}})
-    const service = renderDirectory()
+    renderDirectory()
     fireEvent.change(screen.getByRole("searchbox"), {target: {value: "Northern"}})
     const card = within(screen.getByRole("article"))
     expect(card.getByText(exit.about)).toBeInTheDocument()
@@ -100,7 +98,6 @@ describe("Exit discovery", () => {
     fireEvent.click(card.getByRole("button", {name: "Copy npub"}))
     expect(await card.findByRole("status")).toHaveTextContent("Copied npub.")
     expect(writeText).toHaveBeenCalledWith(npub)
-    expect(service.reannounce).not.toHaveBeenCalled()
   })
 
   it("keeps the full npub visible for manual copying when clipboard access fails", async () => {

@@ -4,7 +4,7 @@ import type {DirectoryEntry, ResultKind, SearchDocument} from "./types"
 import {toSearchDocument} from "./normalize"
 
 export const SEARCH_OPTIONS = {
-  fields: ["title", "alias", "summary", "services", "url", "transports", "npub", "overlayEndpoints", "overlayRelays", "capabilities", "protocol"],
+  fields: ["title", "alias", "summary", "services", "url", "npub", "overlayEndpoints", "overlayRelays", "capabilities", "protocol"],
   storeFields: [
     "kind",
     "sourceCount",
@@ -13,18 +13,15 @@ export const SEARCH_OPTIONS = {
     "alias",
     "summary",
     "services",
-    "transports",
     "npub",
     "host",
     "url",
-    "announcementCount",
     "exit",
     "overlayEndpoints",
     "overlayRelays",
     "capabilities",
     "protocol",
-    "canReannounce",
-    "announcementServices",
+    "ownerService",
     "postSources",
     "badges",
   ],
@@ -34,7 +31,6 @@ export const SEARCH_OPTIONS = {
       alias: 4,
       services: 3,
       npub: 2,
-      transports: 2,
       overlayEndpoints: 2,
       capabilities: 2,
       overlayRelays: 1,
@@ -62,7 +58,7 @@ function compareBrowse(a: StoredSearchResult, b: StoredSearchResult) {
     || a.id.localeCompare(b.id, "en")
 }
 
-const directFields = new Set(["title", "alias", "protocol", "transports", "overlayEndpoints", "capabilities"])
+const directFields = new Set(["title", "alias", "protocol", "overlayEndpoints", "capabilities"])
 
 function matchPriority(result: StoredSearchResult, query: string) {
   if (

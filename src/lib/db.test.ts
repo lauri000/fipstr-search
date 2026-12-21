@@ -1,47 +1,25 @@
 import Dexie from "dexie"
+import {finalizeEvent, nip19} from "nostr-tools"
 import {beforeEach, describe, expect, it, vi} from "vitest"
 
+import {signedOverlay, signedServices} from "../test/adverts"
 import {clearDirectoryState, db, loadDirectoryState, saveDirectoryState, saveRelaySettings, RELAYS_META_KEY, SYNC_STATE_META_KEY} from "./db"
-import type {AnnouncementRecord, SyncState} from "./types"
+import {DirectoryIndex} from "./directoryIndex"
+import {normalizeAnnouncementEvent} from "./normalize"
+import type {SyncState} from "./types"
 
-function announcement(overrides: Partial<AnnouncementRecord> = {}): AnnouncementRecord {
-  const authorPubkey = overrides.authorPubkey ?? "a".repeat(64)
-  const targetNpub = overrides.targetNpub ?? "npub1cachedrelay000000000000000000000000000000000000000000000"
-
-  return {
-    id: overrides.id ?? `${authorPubkey}:${targetNpub}`,
-    source: overrides.source ?? "announcement",
-    authorPubkey,
-    authorNpub: overrides.authorNpub ?? "npub1announcer0000000000000000000000000000000000000000000000000",
-    targetNpub,
-    eventId: overrides.eventId ?? "1".repeat(64),
-    createdAt: overrides.createdAt ?? 10,
-    discriminator: overrides.discriminator ?? "node-a",
-    alias: overrides.alias ?? "Cached Relay",
-    content: overrides.content ?? "",
-    summary: overrides.summary ?? "Services: http:80",
-    transports: overrides.transports ?? [],
-    services: overrides.services ?? [{name: "http", port: "80"}],
-    tags:
-      overrides.tags ??
-      [
-        ["d", "node-a"],
-        ["npub", targetNpub],
-        ["alias", "Cached Relay"],
-        ["service", "http", "80"],
-      ],
-  }
-}
+const key = new Uint8Array(32).fill(1)
+const overlay = normalizeAnnouncementEvent(signedOverlay(key, 10, "example.test:2121"))!
 
 describe("directory persistence", () => {
   beforeEach(async () => {
     await clearDirectoryState()
   })
 
-  it("persists only announcements and sync metadata as authoritative directory state", async () => {
+  it("persists only source records and sync metadata as authoritative directory state", async () => {
     const syncState: SyncState = {lastSyncAt: 123}
 
-    await saveDirectoryState([announcement()], syncState)
+    await saveDirectoryState([overlay], syncState)
 
     const savedState = await loadDirectoryState()
     const metaKeys = (await db.meta.toArray()).map((record) => record.key)
@@ -67,9 +45,9 @@ describe("directory persistence", () => {
     await db.delete()
     const old = new Dexie(db.name)
     old.version(3).stores({announcements: "&id, targetNpub, authorPubkey, createdAt", meta: "&key"})
-    const removed = [{id: "gone", eventId: "2".repeat(64), createdAt: 12}]
+    const removed = [{id: `30078:${overlay.authorPubkey}:fips-exit`, eventId: "2".repeat(64), createdAt: 12}]
     const relays = ["wss://example.test/"]
-    await old.table("announcements").put(announcement())
+    await old.table("announcements").put(overlay)
     await old.table("meta").bulkPut([
       {key: SYNC_STATE_META_KEY, value: {lastSyncAt: 123, removed}},
       {key: RELAYS_META_KEY, value: relays},
@@ -79,11 +57,52 @@ describe("directory persistence", () => {
     await db.open()
 
     expect(await loadDirectoryState()).toMatchObject({
-      announcements: [announcement()], syncState: {lastSyncAt: 123, removed}, relays,
+      announcements: [overlay], syncState: {lastSyncAt: 123, removed}, relays,
     })
     expect(await db.revisions.toArray()).toEqual(removed)
     expect((await db.meta.get(SYNC_STATE_META_KEY))?.value).toEqual({lastSyncAt: 123})
     expect(await db.meta.get("search-index")).toBeUndefined()
+  })
+
+  it("removes tagged listings and their markers from v5 while retaining the other sources and settings", async () => {
+    await db.delete()
+    const old = new Dexie(db.name)
+    old.version(5).stores({announcements: "&id, targetNpub, authorPubkey, createdAt", meta: "&key", revisions: "&id"})
+    const now = Math.floor(Date.now() / 1000)
+    const owner = signedServices(key, now, [{name: "Library", protocol: "https", port: 443}])
+    const npub = nip19.npubEncode(owner.pubkey)
+    const index = new DirectoryIndex([overlay])
+    index.ingest(owner)
+    index.ingest(finalizeEvent({kind: 1, created_at: now, content: `https://${npub}.fips/`, tags: []}, key))
+    index.ingest(finalizeEvent({kind: 30078, created_at: now, content: "",
+      tags: [["d", "fips-exit"], ["v", "1"], ["access", "open"], ["expiration", String(now + 600)]]}, key))
+
+    const retired = {
+      id: `37195:${owner.pubkey}:catalog`, authorPubkey: owner.pubkey, targetNpub: npub,
+      alias: "Retired", tags: [["d", "catalog"], ["npub", npub], ["service", "https", "443"]],
+      eventId: "3".repeat(64), createdAt: now, services: [{name: "https", protocol: "https", port: "443"}],
+    }
+    await old.table("announcements").bulkPut([
+      ...index.records.active.values(), {...retired, source: "announcement"}, {...retired, id: `${owner.pubkey}:${npub}`},
+    ])
+    const other = "b".repeat(64)
+    const markers = [`30078:${other}:fips-exit`, `37195:${other}:fips-overlay-v1`, `37195:${other}:fips-services-v1`]
+      .map(id => ({id, eventId: "4".repeat(64), createdAt: now}))
+    const obsolete = ["", "catalog", "fips-exit", "catalog:fips-services-v1"]
+      .map(d => ({...markers[0], id: `37195:${other}:${d}`}))
+    await old.table("revisions").bulkPut([...markers, ...obsolete])
+    const relays = ["wss://saved.example/"]
+    await old.table("meta").bulkPut([{key: RELAYS_META_KEY, value: relays}, {key: "expanded", value: true}])
+    old.close()
+
+    await db.open()
+    expect(await db.announcements.count()).toBe(4)
+    expect(await db.revisions.toArray()).toEqual(markers)
+    const {announcements, syncState, ...settings} = await loadDirectoryState()
+    expect(settings).toEqual({relays, expanded: true})
+    const restored = new DirectoryIndex(announcements, syncState?.removed)
+    expect(restored.search("")).toEqual(index.search(""))
+    expect(restored.search("Retired")).toEqual([])
   })
 })
 

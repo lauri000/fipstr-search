@@ -12,11 +12,15 @@ const owner = {
 const visitor = {eventId: "2".repeat(64), authorPubkey: "b".repeat(64), createdAt: 1_716_000_000, owner: false}
 const npub = nip19.npubEncode(owner.authorPubkey)
 const host = `${npub}.fips`
+const ownerService = {
+  name: "Relay", protocol: "wss", port: "9443", path: "/feed", signer: owner.authorPubkey,
+  eventId: "3".repeat(64), createdAt: owner.createdAt, expiresAt: owner.createdAt + 86400,
+}
 const relay: DirectorySearchResult = {
-  id: "relay", kind: "services", title: "Relay", alias: "", summary: "", services: "wss", transports: "",
-  npub, host, url: `wss://${host}:9443/feed`, protocol: "wss", announcementCount: 0,
-  overlayEndpoints: "", overlayRelays: "", capabilities: "", canReannounce: false,
-  announcedByViewer: false, badges: ["community mention"], postSources: [visitor],
+  id: "relay", kind: "services", title: "Relay", alias: "", summary: "", services: "wss",
+  npub, host, url: `wss://${host}:9443/feed`, protocol: "wss",
+  overlayEndpoints: "", overlayRelays: "", capabilities: "",
+  badges: ["community mention"], postSources: [visitor],
 }
 
 function showResults(results: DirectorySearchResult[], profiles: Record<string, PostDetails> = {}, isolated = false) {
@@ -32,7 +36,6 @@ function showResults(results: DirectorySearchResult[], profiles: Record<string, 
     start: () => () => undefined,
     search: () => results,
     watchPost,
-    reannounce: vi.fn(),
     updateRelays: vi.fn(),
   }
   const view = render(<App service={service} />)
@@ -93,8 +96,7 @@ describe("website sources", () => {
 
   it("uses the full URL once as the heading when a source post supplies a placeholder title", () => {
     const url = `https://${host}:8443/path/index.html?q=two#intro`
-    showResults([{...endpoint(url), title: "HTTPS service", alias: "HTTPS service", services: "https:8443/path/index.html?q=two#intro",
-      announcementCount: 1, canReannounce: true}])
+    showResults([{...endpoint(url), title: "HTTPS service", alias: "HTTPS service", services: "https:8443/path/index.html?q=two#intro"}])
     const row = screen.getByRole("article", {name: url})
     expect(within(row).getByRole("heading").textContent).toBe(url)
     expect(row.textContent?.split(url)).toHaveLength(2)
@@ -216,13 +218,12 @@ describe("website sources", () => {
     vi.stubGlobal("fetch", fetch)
     vi.stubGlobal("WebSocket", socket)
     const {watchPost, stop} = showResults([{
-      ...relay, canReannounce: true, announcementCount: 3, postSources: [owner, visitor],
-      badges: ["announcement", "owner-signed post", "community mention"],
+      ...relay, ownerService, postSources: [owner, visitor],
+      badges: ["owner-signed post", "community mention"],
     }], {[owner.eventId]: {content: "My new relay"}, [visitor.eventId]: {content: "Recommended relay"}})
     const card = within(screen.getByRole("article"))
     expect(card.getByRole("heading", {name: "Relay"})).toBeVisible()
-    expect(card.getByText("3 announcers")).toBeVisible()
-    expect(card.getByRole("button", {name: "Connect to announce"})).toBeVisible()
+    expect(card.getByText("Owner signed")).toBeVisible()
     expect(watchPost).toHaveBeenCalledOnce()
     expect(card.getByText("My new relay")).toBeVisible()
     expect(card.getByText("Owner-signed post")).toBeVisible()
@@ -239,12 +240,14 @@ describe("website sources", () => {
     expect(socket).not.toHaveBeenCalled()
   })
 
-  it("keeps exact announced paths separate from a grouped site and independently controls paths, post bodies and sources", () => {
+  it("keeps owner service paths separate from a grouped site and independently controls paths, post bodies and sources", () => {
     const urls = ["docs", "status", "more", "api"].map((path) => `https://${host}/${path}`)
-    const announced = {...endpoint(urls[0], [owner]), title: "Documentation", canReannounce: true,
-      announcementCount: 1, services: "https:443/docs", badges: ["announcement", "owner-signed post"]}
+    const listed = (url: string, name: string) => ({
+      ...endpoint(url, [owner]), title: name, badges: ["owner-signed post"],
+      ownerService: {...ownerService, name, protocol: "https", port: "443", path: new URL(url).pathname},
+    })
     const {watchPost} = showResults([
-      endpoint(urls[2], [visitor, owner]), announced, endpoint(urls[1]), {...announced, id: "api", url: urls[3]},
+      endpoint(urls[2], [visitor, owner]), listed(urls[0], "Documentation"), endpoint(urls[1]), listed(urls[3], "API"),
     ], {[visitor.eventId]: {content: "Public notes"}, [owner.eventId]: {content: "Documentation release"}})
     expect(screen.getByText("3 results")).toBeVisible()
     const [site, explicit, api] = screen.getAllByRole("article").map((row) => within(row))
@@ -252,8 +255,7 @@ describe("website sources", () => {
     expect(explicit.getByRole("link")).toHaveAttribute("href", urls[0])
     expect(api.getByRole("link")).toHaveAttribute("href", urls[3])
     expect(explicit.getByText("Owner-signed post")).toBeVisible()
-    expect(explicit.queryByText("Owner signed")).not.toBeInTheDocument()
-    expect(explicit.getByRole("button", {name: "Connect to announce"})).toBeEnabled()
+    expect(explicit.getByText("Owner signed")).toBeVisible()
     const body = site.getByRole("button", {name: "Show full post"})
     const paths = site.getByRole("button", {name: "Show 1 more link"})
     const posts = site.getByRole("button", {name: "Show 1 more post"})
@@ -282,4 +284,20 @@ describe("website sources", () => {
     expect(screen.getByRole("article").querySelector("img")).toBeNull()
     expect(card.queryByRole("link")).not.toBeInTheDocument()
   })
+})
+
+it("shows owner text as supplied without interpreting markup", () => {
+  const name = "HTTPS service"
+  const description = "<a href='https://example.test'>No markup</a>"
+  const url = "https://" + host + ":443/"
+  const result = {
+    ...endpoint(url), title: name,
+    ownerService: {...ownerService, name, description, protocol: "https", port: "443", path: "/"},
+  }
+  showResults([result], {}, true)
+  const row = within(screen.getByRole("article", {name}))
+  expect(row.getByText(description)).toBeVisible()
+  expect(row.getByText("Owner signed")).toBeVisible()
+  expect(row.getAllByRole("link")).toHaveLength(1)
+  expect(row.queryByRole("button")).not.toBeInTheDocument()
 })

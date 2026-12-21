@@ -18,8 +18,8 @@ function list(tags: string[][], overrides: Partial<Event> = {}): Event {
 describe("publisher outboxes", () => {
   it("uses the signer of each record and ignores targets and encrypted signaling hints", () => {
     const keys = publishers([
-      {authorPubkey: a, targetNpub: b, source: "announcement"},
-      {authorPubkey: b, targetNpub: a, source: "post"},
+      {authorPubkey: a, targetNpub: a, source: "owner"},
+      {authorPubkey: b, targetNpub: "c".repeat(64), source: "post"},
       {authorPubkey: b, source: "overlay", overlay: {signalRelays: [relay]}},
     ] as AnnouncementRecord[])
     expect([...keys]).toEqual([a, b])

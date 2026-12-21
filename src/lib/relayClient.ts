@@ -1,13 +1,11 @@
 import {isEvent} from "applesauce-core/helpers/event"
-import {normalizeURL} from "applesauce-core/helpers/url"
 import {RelayLiveness, RelayPool, type Relay} from "applesauce-relay"
 import {matchFilter, type Filter} from "nostr-tools/filter"
 import {verifyEvent, type Event} from "nostr-tools/pure"
-import {defer, finalize, firstValueFrom, Observable, ReplaySubject, takeUntil, tap, timeout} from "rxjs"
+import {defer, finalize, Observable, ReplaySubject, takeUntil, tap} from "rxjs"
 
 export interface RelayClient {
   read(url: string, filters: Filter[], live: boolean): Observable<Event | "EOSE">
-  publish(relays: string[], event: Event): Promise<void>
   backoff(url: string): number
   close(): void
 }
@@ -67,7 +65,7 @@ export class ApplesauceClient implements RelayClient {
     return this.health.getBackoffRemaining(url)
   }
 
-  // Reads and writes share a socket. Release the pool entry when the last operation ends.
+  // Reads share a socket. Release the pool entry when the last subscription ends.
   private withRelay<T>(url: string, use: (relay: Relay) => Observable<T>): Observable<T> {
     return defer(() => {
       const relay = this.pool.relay(url)
@@ -122,17 +120,6 @@ export class ApplesauceClient implements RelayClient {
         })
       }).pipe(tap({error: () => this.record(url, false)}))
     })
-  }
-
-  async publish(relays: string[], event: Event) {
-    // event() is the single-attempt, cancellable exchange. It never authenticates.
-    const targets = new Set(relays.map((url) => normalizeURL(url)))
-    const replies = await Promise.allSettled([...targets].map((url) =>
-      firstValueFrom(this.withRelay(url, (relay) => relay.event(event).pipe(timeout(4_500)))),
-    ))
-    if (!replies.some((reply) => reply.status === "fulfilled" && reply.value.ok === true)) {
-      throw new Error("No configured relay accepted the event.")
-    }
   }
 
   close() {

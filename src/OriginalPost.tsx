@@ -15,7 +15,7 @@ export function groupSiteResults(results: DirectorySearchResult[]) {
   const rows: (DirectorySearchResult | MentionedSite)[] = []
   const sites = new Map<string, MentionedSite>()
   for (const result of results) {
-    if (result.kind !== "services" || result.canReannounce || !result.postSources?.length || !result.url) {
+    if (result.kind !== "services" || result.ownerService || !result.postSources?.length || !result.url) {
       rows.push(result)
       continue
     }
@@ -33,8 +33,7 @@ export function groupSiteResults(results: DirectorySearchResult[]) {
   return rows
 }
 
-export function shortNpub(npub?: string) {
-  if (!npub || npub.length < 18) return npub ?? ""
+function shortNpub(npub: string) {
   return `${npub.slice(0, 10)}…${npub.slice(-6)}`
 }
 

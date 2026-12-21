@@ -24,7 +24,7 @@ pnpm preview --host 127.0.0.1
 
 - The directory shows all results at startup. Select **Services**, **Exits** and **Nodes** in any combination.
 - Select **All** to clear the filters. The search text stays in the box.
-- The directory groups endpoints by target, protocol or service name, effective port and path.
+- The directory groups endpoints by target, protocol, effective port and path.
 - Without search text, services and exits precede nodes. The directory uses distinct signers and then recency to rank results.
 - With search text, exact names, npubs, hosts and URLs come first. Direct field matches, text relevance and browse order resolve ties.
 - Only explicit HTTP and HTTPS services have links. The browser sends no referrer when you open a service link.
@@ -36,8 +36,7 @@ A server can see a legacy query in the initial HTTP request before this conversi
 
 ## Relay settings
 
-The configured list controls both reads and publication. Only an explicit re-announcement can publish a human entry.
-The browser requests a signature from a NIP-07 extension. Automatically discovered URLs never extend the publication list.
+Search is read-only. Add relays here to include their listings. The browser never asks for an extension login or a signature.
 
 The app also reads the upstream FIPS and exit relays. These include `offchain.pub`.
 It runs the fixed search `.fips` on `search.nos.today` and `relay.ditto.pub`.
@@ -71,7 +70,7 @@ VITE_USE_TEST_RELAY=true pnpm dev --host 127.0.0.1
 
 Local mode uses `ws://127.0.0.1:7777`. Test mode uses the public relay `wss://temp.iris.to/`.
 Test mode takes precedence if both flags are set. Each mode has a separate cache.
-All reads and publications use the selected override. The app disables relay edits and expanded discovery in these modes.
+All reads use the selected override. The app disables relay edits and expanded discovery in these modes.
 
 ## Design and verification
 
@@ -81,37 +80,19 @@ All reads and publications use the selected override. The app disables relay edi
 
 ## Event Format
 
-The app reads two schemas for kind 37195. It also reads kind 1 posts and kind 30078 exit advertisements.
+For kind 37195, the first `d` tag must be `fips-services-v1` or `fips-overlay-v1`. Search also reads kind 1 posts and kind 30078 exit adverts.
 
-### fipstr announcements
+Search has retired the old Fipstr listings that used `npub`, `alias`, `service` and `transport` tags. The cache upgrade removes those listings and keeps your relay settings. Copies on relays are unaffected. To list a service, publish an owner service list from the node.
 
-Human directory announcements use these tags.
+### Owner service lists
 
-- `["d", "<discriminator>"]`
-- `["npub", "<fips-node-npub>"]`
-- `["alias", "<node-alias>"]`
-- `["service", "<name>", "<port>"]`
-- `["transport", "<protocol>", "<addr>", "<port>"]`
+The proposed `fips-services-v1` address uses kind 37195. The verified event author supplies the npub for the FIPS host. A node can list up to 32 services without an overlay advert. See the [signed test events](src/test/services-v1.json).
 
-This example advertises an application on port 80.
+The **Owner signed** label identifies a claim by the node key. It gives no assurance that a service is safe or online. Only HTTP and HTTPS addresses have links. Select other addresses as text. The application never probes a listed service.
 
-```json
-{
-  "kind": 37195,
-  "content": "",
-  "tags": [
-    ["d", "iris-client-main"],
-    ["npub", "npub1..."],
-    ["alias", "Iris Client"],
-    ["service", "iris-client", "80"],
-    ["transport", "udp", "65.108.194.165", "30001"]
-  ]
-}
-```
+Each publication replaces the complete list. An empty list withdraws all services. The maximum lifetime is 24 hours. An owner name and optional description apply only to the matching protocol, port and exact suffix. Independent posts remain after expiry or withdrawal.
 
-Each `service` tag contributes a service. A name and port such as `iris-client` and `80` remain searchable without implying a website. The service name can specify a protocol, as in `["service", "https", "8443", "/docs"]`. The protocol can precede or follow the port. The app accepts `["service", "Chat", "wss", "8080", "/relay"]` or `["service", "Chat", "8080", "wss", "/relay"]`. These are directory conventions. The FIPS daemon advertises overlay endpoints separately.
-
-An owner announcement takes display precedence for each matching service or node. Re-announcing copies the selected human record's original tags and content, which can include several services.
+For isolated development, use `VITE_USE_LOCAL_RELAY=true pnpm dev --host 127.0.0.1`. The optional `scripts/interop.cjs` test in the separate fips-services checkout starts its own loopback relay and browser.
 
 Addressable events follow [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md). The latest event per kind, author and first `d` value wins. The lowest event ID breaks a tie. [NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md) expiry removes listings from the index and cache. The cache keeps revision identifiers so stale relay copies cannot revive replaced entries.
 
@@ -123,7 +104,7 @@ Each filter requests up to 500 posts per relay. Expanded discovery also searches
 
 Only explicit HTTP, HTTPS, WS and WSS URLs with a valid [FIPS npub identity](https://github.com/jmcorgan/fips/blob/6b9768fa80ab63b493563e629e112e233fdc75b1/crates/fips-core/src/identity/encoding.rs#L22-L47) and a two-label `npub.fips` host are eligible. The directory preserves paths, queries and fragments. It treats an omitted port as the protocol default for grouping. It does not probe URLs, fetch previews, or connect to discovered WebSockets.
 
-For sites found in kind 1 notes, the results group HTTP and HTTPS links by scheme, host and effective port. The highest-ranked matching URL links to the original destination. Use the link count to see other matching paths. WebSocket endpoints and explicit service announcements keep their individual listings.
+For sites found in kind 1 notes, the results group HTTP and HTTPS links by scheme, host and effective port. The highest-ranked matching URL links to the original destination. Use the link count to see other matching paths. WebSocket endpoints and owner-listed services keep their individual listings.
 
 Each site or service with source posts shows the first post below its address. The preview shows up to five lines of the original text. Long addresses wrap in full. Select **Show full post** for the complete text and original FIPS links. A post appears once per site even if it mentions several files. Other posts are available below the preview. Search matches the indexed endpoints. The result count shows how many cards match after grouping.
 
@@ -131,16 +112,16 @@ The app keeps post text and signed kind 0 profile data in memory. For cards near
 
 Profile pictures load from external HTTPS hosts without a referrer. The image host can see your IP address. Local and test relay overrides disable external pictures and restrict reads to the selected relay.
 
-The IndexedDB cache keeps source IDs, authors and timestamps for matching public notes without retaining their full text. Each note expires independently. Only a signature from the host's public key earns an owner label. Community mentions do not raise the human announcement score or enable re-announcement.
+The IndexedDB cache keeps source IDs, authors and timestamps for matching public notes without retaining their full text. Each note expires independently. Only a signature from the host's public key earns an owner label.
 
 ### FIPS overlay adverts
 
 The FIPS daemon uses the event author as the node identity. See the [upstream overlay format](https://github.com/jmcorgan/fips/blob/6b9768fa80ab63b493563e629e112e233fdc75b1/docs/reference/nostr-events.md).
 
-Overlay adverts are searchable by npub, endpoint, transport, `nat`, `stun`, `tor`, relay URL, and protocol metadata. They are displayed as self-adverts and are not re-announced with browser keys.
+Overlay adverts are searchable by npub, endpoint, transport, `nat`, `stun`, `tor`, relay URL, and protocol metadata. They appear as self-adverts.
 
 ### Exit services
 
-The **Exits** filter lists active exits even with an empty search box. Discovery uses kind 30078 with `#d=fips-exit`. The fixed relay set includes the five public relays from [Being found](https://github.com/fr34aky/fips-exit/blob/3a3033d5cfe78621146e9a2e9bffc03b516a5670/docs/being-found.md). Local and test overrides keep discovery on the configured relays. A relay receives a re-announcement only if the user configured it for publication.
+The **Exits** filter lists active exits even with an empty search box. Discovery uses kind 30078 with `#d=fips-exit`. The fixed relay set includes the five public relays from [Being found](https://github.com/fr34aky/fips-exit/blob/3a3033d5cfe78621146e9a2e9bffc03b516a5670/docs/being-found.md). Local and test overrides keep discovery on the configured relays.
 
 The signer identifies the exit. The [v1 parser](https://github.com/fr34aky/fips-exit/blob/3a3033d5cfe78621146e9a2e9bffc03b516a5670/payd/proto/src/lib.rs#L561-L607) defines the required version, access policy, expiration and paid terms. Displayed location, speed, uptime and pricing are the exit's claims. Base prices are millisatoshis per decimal GB and packages use satoshis. **Copy npub** copies the public identity. The app does not open tunnels or initiate payments.

@@ -1,6 +1,7 @@
 import {finalizeEvent, generateSecretKey, getPublicKey, nip19, type Event} from "nostr-tools"
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 
+import {signedServices} from "../test/adverts"
 import {fakeRelays} from "../test/fakeRelays"
 import {clearDirectoryState, loadDirectoryState} from "./db"
 import {DirectoryService} from "./directoryService"
@@ -46,62 +47,57 @@ describe("public website discovery", () => {
       expect(pool.read.mock.calls.some(([, filters, live]) => live && filters.some((f) => f.search))).toBe(false)
       const onPost = pool.receive
       const queryCount = pool.read.mock.calls.length
-      expect(service.search("manual")[0]).toMatchObject({url: found.content, canReannounce: false})
+      expect(service.search("manual")[0]).toMatchObject({url: found.content})
       // A relay may return unrelated notes or tampered copies. Neither is evidence.
       onPost(finalizeEvent({kind: 1, created_at: now, tags: [], content: live.content}, author))
       onPost({...structuredClone(live), sig: "0".repeat(128)})
       expect(service.search("feed")).toHaveLength(0)
       onPost(live)
-      expect(service.search("feed")[0]).toMatchObject({url: live.content, canReannounce: false})
-      expect(service.search("manual", undefined, ["nodes"])).toHaveLength(0)
+      expect(service.search("feed")[0]).toMatchObject({url: live.content})
+      expect(service.search("manual", ["nodes"])).toHaveLength(0)
       service.search("private local query")
       expect(pool.read).toHaveBeenCalledTimes(queryCount)
-      expect(pool.publish).not.toHaveBeenCalled()
     } finally {
       stop()
     }
   })
 
-  it("merges a directory listing and multiple notes, then removes only the expired owner source", async () => {
+  it("merges an owner service and multiple notes, then removes only the expired owner note", async () => {
     const owner = generateSecretKey()
     const visitor = generateSecretKey()
     const npub = nip19.npubEncode(getPublicKey(owner))
     const url = `https://${npub}.fips/library`
-    const listing = finalizeEvent({
-      kind: 37195, created_at: now - 10, content: "",
-      tags: [["d", "library"], ["npub", npub], ["alias", "Library"], ["service", "https", "443", "/library"]],
-    }, generateSecretKey())
+    const listing = signedServices(owner, now - 10, [{name: "Library", protocol: "https", port: 443, path: "/library"}])
     const original = finalizeEvent({
       kind: 1, created_at: now, tags: [["expiration", String(now + 5)]], content: `${url} ${url}`,
     }, owner)
     const mentions = [1, 2].map((age) => finalizeEvent({
       kind: 1, created_at: now - age, tags: [["t", "fips"]], content: `A good read at ${url}`,
     }, visitor))
-    const {service, pool, stop} = startDirectory([original, mentions[0]], mentions, [listing])
+    const {service, stop} = startDirectory([original, mentions[0]], mentions, [listing])
 
     try {
       await vi.waitFor(() => expect(service.getSnapshot().syncing).toBe(false))
-      const results = service.search("library", mentions[0].pubkey, ["services"])
+      const results = service.search("library", ["services"])
       expect(results).toHaveLength(1)
       const sources = [original, ...mentions].map((event) => ({
         eventId: event.id, authorPubkey: event.pubkey, createdAt: event.created_at, owner: event === original,
       }))
       expect(results[0]).toMatchObject({
         kind: "services", title: "Library", url: `https://${npub}.fips:443/library`, postSources: sources,
-        announcementCount: 1, announcedByViewer: false, canReannounce: true,
-        badges: expect.arrayContaining(["announcement", "owner-signed post", "community mention"]),
+        ownerService: {eventId: listing.id, signer: listing.pubkey},
+        badges: expect.arrayContaining(["owner-signed post", "community mention"]),
       })
 
       await vi.advanceTimersByTimeAsync(5_300)
-      const [remaining] = service.search("library", undefined, ["services"])
+      const [remaining] = service.search("library", ["services"])
       expect(remaining.postSources).toEqual(sources.slice(1))
       expect(remaining.badges).not.toContain("owner-signed post")
       expect(remaining.badges).toContain("community mention")
-      expect(remaining.announcementCount).toBe(1)
+      expect(remaining.ownerService?.eventId).toBe(listing.id)
       const cached = (await loadDirectoryState()).announcements.filter((item) => item.source === "post")
       expect(cached.map((item) => item.eventId).sort()).toEqual(mentions.map((event) => event.id).sort())
-      expect(cached.every((item) => item.content === "")).toBe(true)
-      expect(pool.publish).not.toHaveBeenCalled()
+      expect(JSON.stringify(cached)).not.toContain(mentions[0].content)
     } finally {
       stop()
     }

@@ -9,7 +9,7 @@ import type {AnnouncementRecord} from "./types"
 
 export const MAX_PUBLISHERS = 1024
 
-// A post or a human announcement can name a different FIPS identity.
+// A post can name a different FIPS identity.
 // Ask for the signer of the evidence. Never infer relays from the target.
 export function publishers(records: Iterable<AnnouncementRecord>) {
   const keys = new Set<string>()

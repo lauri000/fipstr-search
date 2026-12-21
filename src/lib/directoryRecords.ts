@@ -1,11 +1,14 @@
-import {getEventUID} from "applesauce-core/helpers/event"
+import {getEventUID, getReplaceableIdentifier} from "applesauce-core/helpers/event"
 import {getExpirationTimestamp} from "applesauce-core/helpers/expiration"
 import type {Event} from "nostr-tools/pure"
 import * as nip19 from "nostr-tools/nip19"
 
+import {admissible, canRecover, SERVICE_ID} from "./serviceAdvert"
 import {isExitCandidate, EXIT_KIND} from "./exitAdvert"
-import {isRecordNewer, MAX_ITEMS_PER_EVENT, normalizeAnnouncementEvent, normalizeCachedAnnouncementRecord} from "./normalize"
-import {DISCOVERY_KIND, type AnnouncementRecord, type Revision} from "./types"
+import {
+  isDirectoryAddress, isRecordNewer, MAX_ITEMS_PER_EVENT, normalizeAnnouncementEvent, normalizeCachedAnnouncementRecord,
+} from "./normalize"
+import {DISCOVERY_KIND, OVERLAY_ID, type AnnouncementRecord, type Revision} from "./types"
 import {extractWebsiteUrls} from "./websiteUrls"
 
 export const MAX_DIRECTORY_KEYS = 20_000
@@ -34,9 +37,12 @@ export class DirectoryRecords {
   private next?: number
 
   constructor(cached: AnnouncementRecord[] = [], removed: Revision[] = [], onChange?: OnChange) {
-    for (const revision of removed) this.removed.set(revision.id, revision)
+    for (const revision of removed) {
+      if (isDirectoryAddress(revision.id)) this.removed.set(revision.id, revision)
+    }
     for (const item of cached) {
       const record = normalizeCachedAnnouncementRecord(item)
+      if (!record) continue
       const marker = this.removed.get(record.id)
       const current = this.active.get(record.id) ?? marker
       if (!current || isRecordNewer(record, current)) this.write(record.id, record)
@@ -56,12 +62,19 @@ export class DirectoryRecords {
     if (event.kind === 1) return withinEventLimits(event) && this.addPost(event)
     if (event.kind === EXIT_KIND) {
       if (!isExitCandidate(event, Math.floor(Date.now() / 1000))) return false
-    } else if (event.kind !== DISCOVERY_KIND) return false
+    } else if (event.kind === DISCOVERY_KIND) {
+      // A relay can match a later d tag. Only the first one selects the address.
+      // Ignore unrelated events before they can consume a revision slot.
+      const identifier = getReplaceableIdentifier(event)
+      if (identifier !== SERVICE_ID && identifier !== OVERLAY_ID) return false
+      if (identifier === SERVICE_ID && !admissible(event)) return false
+    } else return false
 
     const id = getEventUID(event)
     const current = this.active.get(id) ?? this.removed.get(id)
     const revision = {id, createdAt: event.created_at, eventId: event.id}
-    if (current ? !isRecordNewer(revision, current) : this.full || id.length > MAX_ADDRESS_LENGTH) return false
+    if (current ? !isRecordNewer(revision, current) && !canRecover(revision, current)
+      : this.full || id.length > MAX_ADDRESS_LENGTH) return false
 
     // A verified replacement still supersedes the older revision when its
     // payload is too large to index. Retain only the address, time and ID.
@@ -85,7 +98,7 @@ export class DirectoryRecords {
         record = {
           id, source: "post", authorNpub: nip19.npubEncode(event.pubkey), authorPubkey: event.pubkey,
           targetNpub: npub, eventId: event.id, createdAt: event.created_at, expiresAt,
-          content: "", summary: "", services: [], transports: [], tags: [],
+          services: [],
         }
         posts.set(id, record)
       }

@@ -1,6 +1,7 @@
 import type {Filter} from "nostr-tools"
 
-import {DISCOVERY_KIND} from "./types"
+import {SERVICE_ID} from "./serviceAdvert"
+import {DISCOVERY_KIND, OVERLAY_ID} from "./types"
 import {EXIT_KIND} from "./exitAdvert"
 
 export const CONCURRENCY = 6
@@ -20,10 +21,11 @@ export type RelayCheck = {
   route?: "outbox" | "monitor" | "bootstrap" | "search"
 }
 
-export function listingFilters(since?: number, authors?: string[]): Filter[] {
+export function listingFilters(since?: number, authors?: string[], initialServices = false): Filter[] {
   const common = {...(since ? {since} : {}), ...(authors ? {authors} : {})}
   return [
-    {kinds: [DISCOVERY_KIND], limit: 500, ...common},
+    {kinds: [DISCOVERY_KIND], "#d": [OVERLAY_ID], limit: 500, ...common},
+    {kinds: [DISCOVERY_KIND], "#d": [SERVICE_ID], limit: 250, ...(initialServices && !authors ? {} : common)},
     {kinds: [EXIT_KIND], "#d": ["fips-exit"], limit: 250, ...common},
     {kinds: [1], "#t": ["fips"], limit: 500, ...common},
   ]
