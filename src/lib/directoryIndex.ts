@@ -5,7 +5,7 @@ import {DirectoryRecords} from "./directoryRecords"
 import {buildListing, listingsFor, toSearchDocument, type ListingSources} from "./normalize"
 import {PostDetailsStore} from "./postDetails"
 import {buildSearchIndex, searchDirectory} from "./search"
-import type {AnnouncementRecord, DirectoryEntry, DirectorySearchResult, ResultKind, Revision} from "./types"
+import type {AnnouncementRecord, DirectoryEntry, DirectorySearchResult, Revision, SearchFilter} from "./types"
 
 // A replacement can change several services. Update the union of the old and new IDs.
 export class DirectoryIndex {
@@ -94,11 +94,11 @@ export class DirectoryIndex {
 
   search(
     query: string,
-    kind?: ResultKind,
+    filter?: SearchFilter,
     ranks?: ReadonlyMap<string, number>,
   ): DirectorySearchResult[] {
     // Annotate copies after MiniSearch has ordered them. Keep scores out of the index.
-    return searchDirectory(this.index, query, kind).map(({sourceCount, lastSeenAt, ...result}) => {
+    return searchDirectory(this.index, query, filter).map(({sourceCount, lastSeenAt, mention, ...result}) => {
       if (!ranks?.size || !result.postSources) return result
       result.postSources = result.postSources.map((post) => {
         const authorRank = ranks.get(post.authorPubkey)

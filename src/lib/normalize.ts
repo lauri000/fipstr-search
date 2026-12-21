@@ -13,6 +13,7 @@ import {
   type DiscoveryService,
   type OverlayAdvertRecord,
   type OverlayEndpoint,
+  type PostSource,
   type SearchDocument,
 } from "./types"
 
@@ -310,15 +311,28 @@ export function buildListing(id: string, sources: ListingSources): DirectoryEntr
 
   const owner = records.find(record => record.source === "owner")
   const advertised = owner && sources.get(owner)
-  // Group implicit and explicit defaults together, but retain an advertised port.
-  const service = advertised ?? [...sources.values()].find(item => item?.port) ?? sources.get(records[0])!
-  const postSources = records.filter(record => record.source === "post")
-    .map(({eventId, authorPubkey, authorNpub, createdAt}) => ({
-      eventId, authorPubkey, createdAt, owner: authorNpub === npub,
-    })).sort((a, b) => b.createdAt - a.createdAt || a.eventId.localeCompare(b.eventId))
+  const authors = new Set<string>()
+  const postSources: PostSource[] = []
+  let mentioned: DiscoveryService | undefined
+  for (const [record, item] of sources) {
+    if (record.source !== "post") continue
+    // Prefer explicit ports only when a post actually included one.
+    if (!mentioned?.port) mentioned = item
+    const {eventId, authorPubkey, authorNpub, createdAt} = record
+    authors.add(authorPubkey)
+    postSources.push({eventId, authorPubkey, createdAt, owner: authorNpub === npub})
+  }
+  postSources.sort((a, b) => b.createdAt - a.createdAt || a.eventId.localeCompare(b.eventId))
+  const service = advertised ?? mentioned!
   const badges = []
   if (postSources.some(post => post.owner)) badges.push("owner-signed post")
   if (postSources.some(post => !post.owner)) badges.push("community mention")
+  const lastPostAt = postSources[0]?.createdAt ?? 0
+  const mention = advertised && mentioned ? {
+    url: endpoint(npub, mentioned), services: formatServices([mentioned]),
+    sourceCount: authors.size, lastSeenAt: lastPostAt,
+  } : undefined
+  if (owner) authors.add(owner.authorPubkey)
 
   return {
     id, kind: "services", npub,
@@ -326,15 +340,15 @@ export function buildListing(id: string, sources: ListingSources): DirectoryEntr
     summary: advertised?.description ?? "",
     services: [service],
     url: endpoint(npub, service),
+    mention,
     ownerService: owner && advertised ? {
       ...advertised, signer: owner.authorPubkey, eventId: owner.eventId,
       createdAt: owner.createdAt, expiresAt: owner.expiresAt!,
     } : undefined,
     postSources: postSources.length ? postSources : undefined,
     badges,
-    // The node key may also have posted about this service.
-    sourceCount: new Set(records.map(record => record.authorPubkey)).size,
-    lastSeenAt: records.reduce((latest, record) => Math.max(latest, record.createdAt), 0),
+    sourceCount: authors.size,
+    lastSeenAt: Math.max(lastPostAt, owner?.createdAt ?? 0),
   }
 }
 
@@ -343,6 +357,7 @@ export function toSearchDocument(node: DirectoryEntry): SearchDocument {
   const overlayRelays = node.overlay ? [...node.overlay.signalRelays, ...node.overlay.stunServers].join(" ") : ""
   const capabilities = node.badges.join(" ")
   const protocol = node.overlay ? `${node.overlay.protocol} version ${node.overlay.version}` : ""
+  const url = node.kind === "services" ? node.url : undefined
 
   return {
     id: node.id,
@@ -355,13 +370,16 @@ export function toSearchDocument(node: DirectoryEntry): SearchDocument {
     services: formatServices(node.services),
     npub: node.npub,
     host: `${node.npub}.fips`,
-    url: node.kind === "services" ? node.url : undefined,
+    url,
+    // The services field already indexes the advert's explicit port for All.
+    indexedUrl: node.mention ? node.mention.url : url,
     exit: node.exit,
     overlayEndpoints,
     overlayRelays,
     capabilities,
     protocol: protocol || node.services.map((service) => service.protocol).join(" "),
     ownerService: node.ownerService,
+    mention: node.mention,
     postSources: node.postSources,
     badges: [...node.badges],
   }

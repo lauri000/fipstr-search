@@ -6,7 +6,7 @@ import {DirectoryIndex} from "./directoryIndex"
 import {Discovery, LOOKUP_RELAYS, SEARCH_RELAYS} from "./discovery"
 import {ApplesauceClient, type RelayClient} from "./relayClient"
 import {initialTrust, saveTrust, trustStatus, trustUpdates} from "./trust"
-import type {DirectoryRuntime, DirectorySnapshot, PostDetails, PostSource, ResultKind} from "./types"
+import type {DirectoryRuntime, DirectorySnapshot, PostDetails, PostSource, SearchFilter} from "./types"
 
 function configured(relays: string[]) {
   const urls = new Set<string>()
@@ -51,7 +51,7 @@ export class DirectoryService implements DirectoryRuntime {
 
   getSnapshot = () => this.state
 
-  search = (query: string, kind?: ResultKind) => this.index.search(query, kind, this.ranks)
+  search = (query: string, filter?: SearchFilter) => this.index.search(query, filter, this.ranks)
 
   setTrust = (enabled: boolean, viewer?: string, minimum = this.state.trust?.minimum) => {
     const current = this.state.trust

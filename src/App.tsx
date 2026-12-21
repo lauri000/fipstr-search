@@ -21,7 +21,7 @@ import {DEFAULT_RELAYS} from "./lib/defaultRelays"
 import {directoryService} from "./lib/directoryService"
 import {EXIT_RELAYS} from "./lib/exitAdvert"
 import {partitionTrustResults} from "./lib/trustResults"
-import type {DirectoryRuntime, DirectorySearchResult, ResultKind} from "./lib/types"
+import type {DirectoryRuntime, DirectorySearchResult} from "./lib/types"
 
 type AppProps = {
   service?: DirectoryRuntime
@@ -33,8 +33,8 @@ type FlashMessage = {
 }
 
 const SEARCH_PARAM = "q"
-const FILTERS = ["services", "exits", "nodes"] as const
-const KIND_LABELS = {services: "Service", exits: "Exit", nodes: "Node"} as const
+const FILTERS = ["mentions", "exits", "nodes"] as const
+const KIND_LABELS = {mentions: "Mention", services: "Service", exits: "Exit", nodes: "Node"} as const
 
 type ResultListProps = PostOptions & {
   results: ReturnType<typeof groupSiteResults>
@@ -118,7 +118,7 @@ const signalWave = (
 
 export default function App({service = directoryService}: AppProps) {
   const [view, setView] = useState<"search" | "settings">("search")
-  const [selectedKind, setSelectedKind] = useState<ResultKind>()
+  const [selectedFilter, setSelectedFilter] = useState<(typeof FILTERS)[number]>()
   const [query, setQuery] = useState(readQueryFromLocation)
   const [showMore, setShowMore] = useState(false)
   const [relayDraft, setRelayDraft] = useState("")
@@ -135,10 +135,10 @@ export default function App({service = directoryService}: AppProps) {
   const results = useMemo(
     // A restart replaces the index and its post subscriptions after hydration.
     () => view === "search" && snapshot.hydrated
-      ? groupSiteResults(service.search(trimmedQuery, selectedKind))
+      ? groupSiteResults(service.search(trimmedQuery, selectedFilter))
       : [],
     // Progress reports alone do not change the local search results.
-    [service, snapshot.revision, snapshot.trust, snapshot.hydrated, trimmedQuery, selectedKind, view],
+    [service, snapshot.revision, snapshot.trust, snapshot.hydrated, trimmedQuery, selectedFilter, view],
   )
 
   useEffect(() => {
@@ -155,7 +155,7 @@ export default function App({service = directoryService}: AppProps) {
   const displayed = visible.length + (showingMore ? more.length : 0)
   useEffect(() => {
     setShowMore(false)
-  }, [trimmedQuery, selectedKind, trust?.minimum, trust?.enabled, trust?.viewer])
+  }, [trimmedQuery, selectedFilter, trust?.minimum, trust?.enabled, trust?.viewer])
 
   useEffect(() => {
     function handlePopState() {
@@ -232,11 +232,11 @@ export default function App({service = directoryService}: AppProps) {
 
   const live = snapshot.hydrated ? snapshot.progress?.live : undefined
   const loading = !snapshot.hydrated || snapshot.syncing
-  const filtered = Boolean(trimmedQuery || selectedKind)
+  const filtered = Boolean(trimmedQuery || selectedFilter)
   const emptyText = loading
     ? snapshot.status
     : filtered
-      ? `No matching ${selectedKind ?? "results"}.`
+      ? `No matching ${selectedFilter ?? "results"}.`
       : "No listings yet."
 
   return (
@@ -331,15 +331,15 @@ export default function App({service = directoryService}: AppProps) {
           </section>
         </section>
       ) : (
-        <section className="search-shell" aria-label="Search FIPS services, exits and nodes">
+        <section className="search-shell" aria-label="Search FIPS mentions, services, exits and nodes">
           <div className="toolbar">
             <div aria-label="Filter results" className="result-filters" role="group">
-              <button aria-pressed={!selectedKind} onClick={() => setSelectedKind(undefined)} type="button">
+              <button aria-pressed={!selectedFilter} onClick={() => setSelectedFilter(undefined)} type="button">
                 <Icon name="All" /> All
               </button>
-              {FILTERS.map((kind) => (
-                <button aria-pressed={selectedKind === kind} key={kind} onClick={() => setSelectedKind(kind)} type="button">
-                  <Icon name={KIND_LABELS[kind]} /> {KIND_LABELS[kind]}s
+              {FILTERS.map((filter) => (
+                <button aria-pressed={selectedFilter === filter} key={filter} onClick={() => setSelectedFilter(filter)} type="button">
+                  <Icon name={KIND_LABELS[filter]} /> {KIND_LABELS[filter]}s
                 </button>
               ))}
             </div>
@@ -356,7 +356,7 @@ export default function App({service = directoryService}: AppProps) {
                 <p>{emptyText}</p>
                 {!loading && filtered && (
                   <button type="button" className="row-button" onClick={() => {
-                    setSelectedKind(undefined)
+                    setSelectedFilter(undefined)
                     setQuery("")
                     searchInput.current?.focus()
                   }}>Show all listings</button>
@@ -370,7 +370,7 @@ export default function App({service = directoryService}: AppProps) {
               <>
                 <div className="trust-more">
                   <p id={moreDescriptionId}>{visible.length
-                    ? `More services with source ranks below ${minimum}.`
+                    ? `More mentions with source ranks below ${minimum}.`
                     : `All matches have source ranks below ${minimum}. Showing all results.`}</p>
                   {visible.length > 0 && (
                     <button className="row-button" type="button" aria-controls={moreId} aria-expanded={showingMore}

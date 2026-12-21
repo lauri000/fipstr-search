@@ -111,6 +111,8 @@ describe("Web of Trust result groups", () => {
       expect(results()).toMatchObject({
         visible: [{ownerService: {eventId: advert.id}, postSources: [{authorRank: 0, owner: false}]}], more: [],
       })
+      const mentions = groupSiteResults(index.search("", "mentions", ranks))
+      expect(partitionTrustResults(mentions, "", 10)).toMatchObject({visible: [], more: [{urls: [mention.content]}]})
 
       if (transition === "expires") {
         vi.setSystemTime((now + 60) * 1000)

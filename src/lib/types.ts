@@ -4,6 +4,8 @@ export const DISCOVERY_KIND = 37_195
 export const OVERLAY_ID = "fips-overlay-v1"
 
 export type ResultKind = "services" | "exits" | "nodes"
+// One endpoint can have both an owner advert and mentions.
+export type SearchFilter = ResultKind | "mentions"
 
 export type DiscoveryService = {
   name: string
@@ -58,6 +60,9 @@ type Evidence = {
   lastSeenAt: number
 }
 
+// Only mixed endpoints need separate display and ordering data for Mentions.
+type MentionFields = Evidence & {url?: string; services: string}
+
 type ServiceEvidence = {
   ownerService?: DiscoveryService & {eventId: string; createdAt: number; expiresAt: number; signer: string}
 }
@@ -70,6 +75,7 @@ export type DirectoryEntry = Evidence & ServiceEvidence & {
   summary: string
   services: DiscoveryService[]
   url?: string
+  mention?: MentionFields
   postSources?: PostSource[]
   badges: string[]
   exit?: ExitAdvert
@@ -95,7 +101,7 @@ type ResultFields = ServiceEvidence & {
   badges: string[]
 }
 
-export type SearchDocument = ResultFields & Evidence
+export type SearchDocument = ResultFields & Evidence & {indexedUrl?: string; mention?: MentionFields}
 
 export type DirectorySearchResult = ResultFields & {
   score?: number
@@ -142,7 +148,7 @@ export type DirectoryRuntime = {
   setTrust?: (enabled: boolean, viewer?: string, minimum?: number) => void
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => DirectorySnapshot
-  search: (query: string, kind?: ResultKind) => DirectorySearchResult[]
+  search: (query: string, filter?: SearchFilter) => DirectorySearchResult[]
   watchPost?: (source: PostSource, listener: (details: PostDetails) => void) => () => void
   watchCachedPost?: DirectoryRuntime["watchPost"]
   start: () => () => void

@@ -96,6 +96,42 @@ describe("incremental directory index", () => {
     expect(index.search("Library")).toEqual([])
   })
 
+  it("uses only post addresses, authors and dates in Mentions, including after reload and expiry", () => {
+    vi.useFakeTimers({toFake: ["Date"]})
+    const now = Math.floor(Date.now() / 1000)
+    const key = generateSecretKey()
+    const owner = signedServices(key, now, [
+      {name: "Library", description: "Manuscripts", protocol: "https", port: 443, path: "/books"},
+      {name: "Chat", protocol: "wss", port: 9443, path: "/chat"},
+    ])
+    const host = nip19.npubEncode(owner.pubkey) + ".fips"
+    const mention = {...post(2), content: `https://${host}/books`, tags: [["expiration", String(now + 1)]]}
+    const newer = {...post(3), pubkey: owner.pubkey, content: `wss://${host}/relay`}
+    const index = new DirectoryIndex()
+    for (const event of [mention, newer, owner, advert(4, owner.pubkey)]) index.ingest(event)
+
+    const restored = new DirectoryIndex([...index.records.active.values()])
+    for (const directory of [index, restored]) {
+      expect(directory.search("", "mentions")).toMatchObject([
+        {url: newer.content, postSources: [{owner: true}]},
+        {url: mention.content, postSources: [{owner: false}]},
+      ])
+      expect(directory.search("Manuscripts", "mentions")).toEqual([])
+      expect(directory.search("Library", "mentions")).toEqual([])
+      expect(directory.search("443", "mentions")).toEqual([])
+      expect(directory.search("443")[0].ownerService?.name).toBe("Library")
+      expect(directory.search("books", "mentions")[0].ownerService).toBeUndefined()
+      expect(directory.search("Library")[0]).toMatchObject({
+        url: `https://${host}:443/books`, ownerService: {name: "Library"},
+      })
+    }
+
+    vi.setSystemTime((now + 1) * 1000)
+    restored.expire()
+    expect(restored.search("", "mentions")).toMatchObject([{url: newer.content}])
+    expect(restored.search("Library")[0].postSources).toBeUndefined()
+  })
+
   it("expires at the NIP-40 boundary and leaves only the addressable revision", () => {
     vi.useFakeTimers()
     vi.setSystemTime(100_000)

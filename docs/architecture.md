@@ -265,7 +265,9 @@ Local and test builds now have separate database names. Older shared records hav
 
 The first `d` tag selects the address. The owner route verifies the signed event before comparing revisions. It rejects creation times more than ten minutes ahead of the local clock. The parser checks the content byte limit, unique JSON keys, required tags, expiry and all entries. A winning invalid, empty or expired list leaves a revision marker. The overlay and exit addresses have independent lifetimes.
 
-One active row holds the validated service list. The derived index changes the union of old and new destinations. The host comes from the author npub. The key also includes protocol, effective port and exact suffix. A missing web path means `/`. The app groups web results by origin only when posts are their sole source.
+One active row holds the validated service list. The derived index changes the union of old and new destinations. The host comes from the author npub. The key also includes protocol, effective port and exact suffix. A missing web path means `/`.
+
+**All** groups web results by origin only when posts are their sole source. **Mentions** groups all matching web links from kind 1 posts by origin. Both views use one MiniSearch document per endpoint. When an advert and a post share an endpoint, the index keeps the posted URL, distinct author count and latest post time separately so the advert cannot change the mention’s address or browse order.
 
 Source ranking counts distinct signers. A node that also posts about its own service counts once. When a list expires or the owner withdraws it, matching public posts can still supply the URL.
 

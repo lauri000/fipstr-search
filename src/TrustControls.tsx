@@ -20,9 +20,10 @@ function trustStatus(trust: TrustSnapshot) {
 function TrustExplanation({trust}: {trust: TrustSnapshot}) {
   return (
     <>
-      <p>A service moves under “Show more” only when every post author ranks below the minimum.
-        A missing rank keeps the service visible. A rank of 0 counts as a score.</p>
-      <p>Owner-signed listings, exact npub, host or URL matches, nodes and exits stay visible.
+      <p>A mention moves under “Show more” only when every post author ranks below the minimum.
+        A missing rank keeps the mention visible. A rank of 0 counts as a score.</p>
+      <p>Owner-signed posts, exact npub, host or URL matches, nodes and exits stay visible.
+        Owner adverts also stay visible in All.
         Ranks describe people. A mention can be criticism and doesn’t verify the service.</p>
       <p>With Web of Trust on, the score relay{trust.relay && <> (<bdi>{trust.relay}</bdi>)</>} sees your IP address
         and contributors’ public keys. Your searches stay in this browser.</p>
@@ -110,7 +111,7 @@ export function TrustSettings({trust, onChange}: TrustProps) {
           aria-describedby="trust-minimum-help"
           onChange={(event) => onChange(trust.enabled, trust.viewer, event.target.valueAsNumber)} />
       </div>
-      <p id="trust-minimum-help">Set the minimum to 0 to show all services with their source ranks.</p>
+      <p id="trust-minimum-help">Set the minimum to 0 to show all mentions with their source ranks.</p>
       <p role="status">{trustStatus(trust)}
         {trust.enabled && trust.state === "ready" && ` · ${trust.total - trust.ranked} unscored`}
       </p>

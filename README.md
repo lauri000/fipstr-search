@@ -22,7 +22,8 @@ pnpm preview --host 127.0.0.1
 
 ## Directory and privacy
 
-- The directory opens on **All**. Select **Services**, **Exits** or **Nodes** to see one category at a time. Switching tabs keeps your search text.
+- The directory opens on **All**. Select **Mentions**, **Exits** or **Nodes** to see one category at a time. Switching tabs keeps your search text.
+- **Mentions** shows FIPS addresses shared in public kind 1 posts, including posts by the node owner. **All** also includes owner-signed service adverts, even when no post mentions them.
 - The directory groups endpoints by target, protocol, effective port and path.
 - Without search text, services and exits precede nodes. The directory uses distinct signers and then recency to rank results.
 - With search text, exact names, npubs, hosts and URLs come first. Direct field matches, text relevance and browse order resolve ties.
@@ -35,8 +36,8 @@ A server can see a legacy query in the initial HTTP request before this conversi
 
 ### Web of Trust
 
-[Web of Trust](docs/web-of-trust.md) is on by default. When every author mentioning a service ranks below 10 out of 100, select **Show more** to see it.
-Unknown ranks, exact addresses, owner-signed services, nodes and exits stay visible. Change **Minimum rank** in **Settings** or switch Web of Trust off to stop lookups.
+[Web of Trust](docs/web-of-trust.md) is on by default. When every author mentioning an address ranks below 10 out of 100, select **Show more** to see it.
+Unknown ranks, exact addresses, owner-signed posts, nodes and exits stay visible. Owner adverts stay visible in **All**. In **Mentions**, only the posts count toward ranking. Change **Minimum rank** in **Settings** or switch Web of Trust off to stop lookups.
 
 The shared score relay at `scores.brainstorm.world` sees your IP address and public post authors’ keys.
 **Use my Nostr provider** optionally reads your public key from a browser extension for this page session. Lookup relays receive that key to find your public provider.
@@ -108,7 +109,7 @@ Each filter requests up to 500 posts per relay. Expanded discovery also searches
 
 Only explicit HTTP, HTTPS, WS and WSS URLs with a valid [FIPS npub identity](https://github.com/jmcorgan/fips/blob/6b9768fa80ab63b493563e629e112e233fdc75b1/crates/fips-core/src/identity/encoding.rs#L22-L47) and a two-label `npub.fips` host are eligible. The directory preserves paths, queries and fragments. It treats an omitted port as the protocol default for grouping. It does not probe URLs, fetch previews, or connect to discovered WebSockets.
 
-For sites found in kind 1 notes, the results group HTTP and HTTPS links by scheme, host and effective port. The highest-ranked matching URL links to the original destination. Use the link count to see other matching paths. WebSocket endpoints and owner-listed services keep their individual listings.
+**Mentions** groups HTTP and HTTPS links by scheme, host and effective port, including paths that also have a service advert. The highest-ranked matching URL links to the original destination. Use the link count to see other matching paths. WebSocket endpoints stay separate. In **All**, owner-listed services keep their own listings with any posts about that exact endpoint.
 
 Each site or service with source posts shows the first post below its address. The preview shows up to five lines of the original text. Long addresses wrap in full. Select **Show full post** for the complete text and original FIPS links. A post appears once per site even if it mentions several files. Other posts are available below the preview. Search matches the indexed endpoints. The result count shows how many cards match after grouping.
 
@@ -129,3 +130,9 @@ Overlay adverts are searchable by npub, endpoint, transport, `nat`, `stun`, `tor
 The **Exits** filter lists active exits even with an empty search box. Discovery uses kind 30078 with `#d=fips-exit`. The fixed relay set includes the five public relays from [Being found](https://github.com/fr34aky/fips-exit/blob/3a3033d5cfe78621146e9a2e9bffc03b516a5670/docs/being-found.md). Local and test overrides keep discovery on the configured relays.
 
 The signer identifies the exit. The [v1 parser](https://github.com/fr34aky/fips-exit/blob/3a3033d5cfe78621146e9a2e9bffc03b516a5670/payd/proto/src/lib.rs#L561-L607) defines the required version, access policy, expiration and paid terms. Displayed location, speed, uptime and pricing are the exit's claims. Base prices are millisatoshis per decimal GB and packages use satoshis. **Copy npub** copies the public identity. The app does not open tunnels or initiate payments.
+
+## Roadmap
+
+- [ ] **Show related details in Mentions.** Keep the address and kind 1 post together and add node details and any matching service advert. Look up the node by the address’s npub in the local index. Match adverts by npub, protocol, effective port and exact path, query and fragment. Keep the mention visible when either record is missing.
+- [ ] **Add a Services tab** when the service that publishes owner adverts is released. Show each advertised address alongside its node details and any matching posts.
+- [ ] **Design Web of Trust for nodes and services.** Social ranks describe post authors. Node identities need a separate trust model.

@@ -1,9 +1,11 @@
 import {act, fireEvent, render, screen, within} from "@testing-library/react"
-import {nip19} from "nostr-tools"
+import {finalizeEvent, generateSecretKey, nip19} from "nostr-tools"
 import {afterEach, describe, expect, it, vi} from "vitest"
 
 import App from "./App"
+import {DirectoryIndex} from "./lib/directoryIndex"
 import type {DirectoryRuntime, DirectorySearchResult, PostDetails, PostSource} from "./lib/types"
+import {signedServices} from "./test/adverts"
 
 const owner = {
   eventId: "1".repeat(64), authorPubkey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
@@ -51,6 +53,41 @@ describe("website sources", () => {
   afterEach(() => {
     window.history.replaceState({}, "", "/")
     vi.unstubAllGlobals()
+  })
+
+  it("groups only the paths in a kind 1 post under Mentions while keeping owner adverts in All", () => {
+    const index = new DirectoryIndex()
+    const now = Math.floor(Date.now() / 1000)
+    const advert = signedServices(generateSecretKey(), now, [
+      {name: "Documentation", protocol: "https", port: 8443, path: "/docs"},
+      {name: "Status", protocol: "https", port: 8443, path: "/status"},
+    ])
+    const origin = `https://${nip19.npubEncode(advert.pubkey)}.fips:8443`
+    const content = `Read ${origin}/docs and ${origin}/guide`
+    index.ingest(advert)
+    index.ingest(finalizeEvent({kind: 1, created_at: now, tags: [], content}, generateSecretKey()))
+    const snapshot = {status: "", hydrated: true, syncing: false, relays: [], isolated: true}
+    render(<App service={{
+      subscribe: () => () => {},
+      getSnapshot: () => snapshot,
+      start: () => () => {},
+      search: (query, kind) => index.search(query, kind),
+      watchPost: (source, listener) => index.posts.watch(source, listener, true),
+      updateRelays: vi.fn(),
+    }} />)
+
+    fireEvent.click(screen.getByRole("button", {name: "Mentions"}))
+    const card = within(screen.getByRole("article"))
+    expect(card.getByText(content)).toBeVisible()
+    expect(card.getByText("1 post")).toBeVisible()
+    expect(card.queryByText("Owner signed")).not.toBeInTheDocument()
+    fireEvent.click(card.getByRole("button", {name: "Show 1 more link"}))
+    expect(card.getAllByRole("link").map(link => link.getAttribute("href")).sort())
+      .toEqual([`${origin}/docs`, `${origin}/guide`])
+
+    fireEvent.click(screen.getByRole("button", {name: "All"}))
+    expect(screen.getByRole("article", {name: "Documentation"})).toHaveTextContent("Owner signed")
+    expect(screen.getByRole("article", {name: "Status"})).toHaveTextContent("Owner signed")
   })
 
   it("keeps the matched site link and author byline available without a post body", () => {

@@ -47,13 +47,13 @@ describe("public website discovery", () => {
       expect(pool.read.mock.calls.some(([, filters, live]) => live && filters.some((f) => f.search))).toBe(false)
       const onPost = pool.receive
       const queryCount = pool.read.mock.calls.length
-      expect(service.search("manual")[0]).toMatchObject({url: found.content})
+      expect(service.search("manual", "mentions")[0]).toMatchObject({url: found.content})
       // A relay may return unrelated notes or tampered copies. Neither is evidence.
       onPost(finalizeEvent({kind: 1, created_at: now, tags: [], content: live.content}, author))
       onPost({...structuredClone(live), sig: "0".repeat(128)})
       expect(service.search("feed")).toHaveLength(0)
       onPost(live)
-      expect(service.search("feed")[0]).toMatchObject({url: live.content})
+      expect(service.search("feed", "mentions")[0]).toMatchObject({url: live.content})
       expect(service.search("manual", "nodes")).toHaveLength(0)
       service.search("private local query")
       expect(pool.read).toHaveBeenCalledTimes(queryCount)

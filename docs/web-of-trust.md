@@ -15,7 +15,9 @@ The standard development and production builds include Web of Trust. Both [isola
 
 The app applies the minimum after search, sorting and site grouping. It moves a service to the second list only if every contributing post author has a known rank strictly below the minimum. Both lists preserve their original relative order. A score of zero counts. Missing scores keep the whole card visible. The byline shows the author’s score when known.
 
-Owner service lists, owner posts, exact npub, host and URL matches, nodes and exits stay visible. If an owner list expires or the owner withdraws it, remaining posts still count independently. If every match falls below the minimum the app opens the second list automatically. Turning the feature off, waiting for initial scores or losing the provider leaves all results accessible in their usual order.
+Owner posts, exact npub, host and URL matches, nodes and exits stay visible. In **All**, owner service adverts also stay visible. If an owner list expires or the owner withdraws it, remaining posts still count independently. In **Mentions**, only the posts count, even when the owner advertises the same address.
+
+If every match falls below the minimum the app opens the second list automatically. Turning the feature off, waiting for initial scores or losing the provider leaves all results accessible in their usual order.
 
 Expanding the second list reads cached posts and skips remote avatars. **Load source post** explicitly requests a missing note and profile. Existing background discovery continues independently. No WoT action signs or publishes an event.
 

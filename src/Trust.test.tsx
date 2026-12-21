@@ -214,14 +214,14 @@ it("shows every card when all sources rank low and displays cached posts without
 })
 
 it("collapses more results on query, filter and minimum changes and preserves exact addresses", () => {
-  const {updateTrust} = renderDirectory(shared, [archive, docs])
+  const {updateTrust} = renderDirectory(shared, [archive, {...site, postSources: [{...post, authorRank: 20}]}])
   const reveal = () => fireEvent.click(screen.getByRole("button", {name: "Show 1 more result"}))
   const search = screen.getByRole("searchbox")
   reveal()
   fireEvent.change(search, {target: {value: "arc"}})
   expect(screen.queryByRole("heading", {name: archive.url})).toBeNull()
   reveal()
-  fireEvent.click(screen.getByRole("button", {name: "Services"}))
+  fireEvent.click(screen.getByRole("button", {name: "Mentions"}))
   expect(screen.queryByRole("heading", {name: archive.url})).toBeNull()
   reveal()
   act(() => updateTrust({...shared, minimum: 11}))

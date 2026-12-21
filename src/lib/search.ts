@@ -1,10 +1,10 @@
 import MiniSearch, {type Options, type SearchResult} from "minisearch"
 
-import type {DirectoryEntry, ResultKind, SearchDocument} from "./types"
+import type {DirectoryEntry, SearchDocument, SearchFilter} from "./types"
 import {toSearchDocument} from "./normalize"
 
 export const SEARCH_OPTIONS = {
-  fields: ["title", "alias", "summary", "services", "url", "npub", "overlayEndpoints", "overlayRelays", "capabilities", "protocol"],
+  fields: ["title", "alias", "summary", "services", "indexedUrl", "npub", "overlayEndpoints", "overlayRelays", "capabilities", "protocol"],
   storeFields: [
     "kind",
     "sourceCount",
@@ -22,6 +22,7 @@ export const SEARCH_OPTIONS = {
     "capabilities",
     "protocol",
     "ownerService",
+    "mention",
     "postSources",
     "badges",
   ],
@@ -71,13 +72,28 @@ function matchPriority(result: StoredSearchResult, query: string) {
   return Array.isArray(fields) && fields.some((field) => directFields.has(field)) ? 1 : 0
 }
 
-export function searchDirectory(index: MiniSearch<SearchDocument>, query: string, kind?: ResultKind) {
+export function searchDirectory(index: MiniSearch<SearchDocument>, query: string, filter?: SearchFilter) {
   const trimmed = query.trim()
+  const mentions = filter === "mentions"
   const results = index.search(trimmed || MiniSearch.wildcard, {
-    filter: kind ? (result) => result.kind === kind : undefined,
+    // Search addresses and post provenance without matching an advert's name or description.
+    fields: mentions ? ["indexedUrl", "npub", "protocol", "capabilities"] : undefined,
+    filter: mentions
+      ? result => result.kind === "services" && !!result.postSources?.length
+      : filter ? result => result.kind === filter : undefined,
     prefix: trimmed.length >= 2,
     fuzzy: trimmed.length > 3 ? 0.2 : false,
   }) as unknown as StoredSearchResult[]
+
+  // MiniSearch returns fresh result objects. Apply post evidence before ordering,
+  // site grouping and author ranking, leaving the merged listing intact for All.
+  if (mentions) {
+    for (const result of results) {
+      if (!result.ownerService) continue
+      const title = `${result.protocol.toUpperCase()} service`
+      Object.assign(result, result.mention, {title, alias: title, summary: "", ownerService: undefined})
+    }
+  }
 
   if (!trimmed) return results.sort(compareBrowse)
 
