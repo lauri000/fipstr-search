@@ -194,7 +194,7 @@ export default function App({service = directoryService}: AppProps) {
   }
 
   function handleOpenSettings() {
-    setExpanded(!!snapshot.expanded)
+    setExpanded(snapshot.expanded ?? true)
     setRelayDraft(snapshot.relays.join("\n"))
     setFlashMessage(null)
     setView("settings")
@@ -207,7 +207,7 @@ export default function App({service = directoryService}: AppProps) {
   }
 
   function handleResetRelays() {
-    setExpanded(false)
+    setExpanded(true)
     setRelayDraft(DEFAULT_RELAYS.join("\n"))
   }
 

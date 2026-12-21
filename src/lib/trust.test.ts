@@ -142,7 +142,7 @@ describe("Web of Trust", () => {
     const {directory, mock} = setup([score("5")])
     await settle(directory)
     expect(directory.getSnapshot().trust?.minimum).toBe(10)
-    const reads = mock.pool.read.mock.calls.length
+    mock.pool.read.mockClear()
     directory.setTrust(true, undefined, 5)
     expect(directory.getSnapshot().trust).toMatchObject({state: "ready", minimum: 5})
     expect(booksRank(directory)).toBe(5)
@@ -153,7 +153,10 @@ describe("Web of Trust", () => {
     expect(second.getSnapshot().trust).toMatchObject({state: "off", minimum: 5, viewer: undefined})
     expect(localStorage.getItem("fipstr-wot-v1")).not.toContain(viewer)
     await vi.advanceTimersByTimeAsync(6000)
-    expect(mock.pool.read).toHaveBeenCalledTimes(reads)
+    // Expanded discovery continues independently of the provider and rank lookups.
+    const kinds = mock.pool.read.mock.calls.flatMap(([, filters]) => filters.flatMap(f => f.kinds ?? []))
+    expect(kinds).not.toContain(10040)
+    expect(kinds).not.toContain(30382)
   })
 
   it("limits each score request to 64 distinct post authors and excludes advert signers", async () => {

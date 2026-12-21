@@ -40,7 +40,7 @@ export class DirectoryService implements DirectoryRuntime {
     this.state = {
       trust: isolated ? undefined : initialTrust(),
       status: "Loading cached directory...", hydrated: false, syncing: true,
-      relays: initial, expanded: false, isolated,
+      relays: initial, expanded: !isolated, isolated,
     }
   }
 
@@ -101,9 +101,10 @@ export class DirectoryService implements DirectoryRuntime {
     run.add(from(loadDirectoryState()).subscribe({
       next: ({announcements, syncState, relays, expanded}) => {
         this.index = new DirectoryIndex(announcements, syncState?.removed)
-        if (!this.state.isolated && relays?.length) {
+        if (!this.state.isolated) {
           try {
-            this.state = {...this.state, relays: configured(relays), expanded: expanded === true}
+            const saved = relays?.length ? configured(relays) : this.state.relays
+            this.state = {...this.state, relays: saved, expanded: expanded ?? true}
           } catch {
             this.setState({relays: [], expanded: false, error: "Check the saved relay URLs in Settings."})
           }

@@ -50,21 +50,18 @@ The app also reads the upstream FIPS and exit relays. These include `offchain.pu
 It runs the fixed search `.fips` on `search.nos.today` and `relay.ditto.pub`.
 These feeds operate without a relay monitor.
 
-### Optional expanded discovery
+### Expanded discovery
 
-Expanded discovery is off by default. Each additional relay can see your IP address and the requested filters.
+Expanded discovery is on by default. Search remembers your choice if you turn it off.
+Each additional relay can see your IP address and the requested filters.
 The two relay-list lookup services can see which public authors the directory knows.
-
-1. Open **Settings**.
-2. Select **Expand discovery to public relays**.
-3. Select **Save relays**.
 
 The app checks reports from two NIP-66 monitor keys. Both belong to the same operator.
 It also requests public write relays for known signers through NIP-65.
 Six background slots serve temporary requests. Up to two additional productive relays can stay live for 15 minutes.
 Settings shows live feeds, eligible candidates, checks and responses. Recent checks include cached results.
 
-To stop expanded discovery, clear the checkbox. Select **Save relays**.
+To stop expanded discovery, open **Settings**, clear **Expand discovery to public relays** and select **Save relays**.
 The app closes the old connections and retains the local results. It makes no further automatic visits to the extra relays.
 
 ### Isolated relay modes

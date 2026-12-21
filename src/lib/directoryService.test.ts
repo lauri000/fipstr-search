@@ -39,16 +39,16 @@ describe("DirectoryService", () => {
     vi.useFakeTimers({toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]})
   })
 
-  it("keeps expanded discovery scoped to supported addresses and ignores retired listings", async () => {
+  it("expands discovery by default and ignores retired listings", async () => {
     const node = overlay("library")
     const retired = finalizeEvent({
       kind: 37195, created_at: 20, content: "Library",
       tags: [["d", "catalog"], ["npub", nip19.npubEncode(node.pubkey)], ["alias", "Outdated"], ["service", "https", "443"]],
     }, new Uint8Array(32).fill(2))
     const client = fakeRelays([node, retired])
-    await saveRelaySettings([first], true)
     const service = start(client)
     await waitForBootstrap(service)
+    expect(service.getSnapshot().expanded).toBe(true)
     await vi.advanceTimersByTimeAsync(2000)
     expect(client.read).toHaveBeenCalledWith("wss://offchain.pub/", expect.anything(), true)
     expect(client.read).toHaveBeenCalledWith("wss://relay.nostr.watch/", expect.anything(), false)
@@ -58,6 +58,16 @@ describe("DirectoryService", () => {
     expect(service.search("")).toMatchObject([{kind: "nodes", npub: nip19.npubEncode(node.pubkey)}])
     expect(service.search("Outdated")).toEqual([])
     expect((await loadDirectoryState()).announcements).toMatchObject([{source: "overlay", eventId: node.id}])
+  })
+
+  it.each([undefined, false, true])("loads saved relays with expanded discovery set to %s", async (expanded) => {
+    await saveRelaySettings([second], expanded)
+    const client = fakeRelays()
+    const service = start(client)
+    await waitForBootstrap(service)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(service.getSnapshot()).toMatchObject({relays: [second], expanded: expanded !== false})
+    expect(client.read.mock.calls.some(([relay]) => relay === "wss://relay.nostr.watch/")).toBe(expanded !== false)
   })
 
   it("keeps earlier listings and synchronizes only once per relay after settings change", async () => {
