@@ -22,8 +22,7 @@ pnpm preview --host 127.0.0.1
 
 ## Directory and privacy
 
-- The directory starts with all categories selected. Select **Services**, **Exits** and **Nodes** in any combination.
-- Select **All** to clear the filters. The search text stays in the box.
+- The directory opens on **All**. Select **Services**, **Exits** or **Nodes** to see one category at a time. Switching tabs keeps your search text.
 - The directory groups endpoints by target, protocol, effective port and path.
 - Without search text, services and exits precede nodes. The directory uses distinct signers and then recency to rank results.
 - With search text, exact names, npubs, hosts and URLs come first. Direct field matches, text relevance and browse order resolve ties.

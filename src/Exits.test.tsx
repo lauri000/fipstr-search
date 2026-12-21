@@ -31,18 +31,14 @@ function renderDirectory() {
   const snapshot = {
     status: "Loaded", hydrated: true, syncing: false, relays: ["wss://directory.example/"],
   }
-  const search = vi.fn<DirectoryRuntime["search"]>((query, kinds) =>
-    (!kinds?.length || kinds.includes("exits")) && exit.name.includes(query) ? [result] : [],
-  )
   const service: DirectoryRuntime = {
     subscribe: () => () => undefined,
     start: () => () => undefined,
     getSnapshot: () => snapshot,
-    search,
+    search: (query, kind) => (!kind || kind === "exits") && exit.name.includes(query) ? [result] : [],
     updateRelays: vi.fn(),
   }
   render(<App service={service} />)
-  return service
 }
 
 afterEach(() => {
@@ -51,27 +47,21 @@ afterEach(() => {
 })
 
 describe("Exit discovery", () => {
-  it("includes active exits by default and lets users combine or clear filters", () => {
-    const service = renderDirectory()
+  it("shows matching exits under All and Exits and hides them under Nodes", () => {
+    renderDirectory()
     const all = screen.getByRole("button", {name: "All", pressed: true})
     const exits = screen.getByRole("button", {name: "Exits"})
     const nodes = screen.getByRole("button", {name: "Nodes"})
     const input = screen.getByRole("searchbox")
     expect(screen.getByRole("heading", {name: exit.name})).toBeInTheDocument()
     fireEvent.click(exits)
-    expect(service.search).toHaveBeenLastCalledWith("", ["exits"])
     expect(screen.getByRole("heading", {name: exit.name})).toBeInTheDocument()
-    fireEvent.change(input, {target: {value: "  other "}})
-    expect(service.search).toHaveBeenLastCalledWith("other", ["exits"])
-    expect(screen.getByText("No matching exits.")).toBeInTheDocument()
+    fireEvent.change(input, {target: {value: "  Northern "}})
+    expect(screen.getByRole("heading", {name: exit.name})).toBeInTheDocument()
     fireEvent.click(nodes)
-    expect(service.search).toHaveBeenLastCalledWith("other", ["exits", "nodes"])
+    expect(screen.getByText("No matching nodes.")).toBeInTheDocument()
     fireEvent.click(all)
-    expect(service.search).toHaveBeenLastCalledWith("other", [])
-    expect(input).toHaveValue("  other ")
-    expect(exits).toHaveAttribute("aria-pressed", "false")
-    expect(nodes).toHaveAttribute("aria-pressed", "false")
-    fireEvent.change(input, {target: {value: ""}})
+    expect(input).toHaveValue("  Northern ")
     expect(screen.getByRole("heading", {name: exit.name})).toBeInTheDocument()
   })
 

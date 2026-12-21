@@ -79,8 +79,8 @@ describe("DirectoryService", () => {
     await service.updateRelays([second, third, second])
     await waitForBootstrap(service)
     expect(service.getSnapshot().relays).toEqual([second, third])
-    expect(service.search("Beta", ["nodes"])).toHaveLength(1)
-    expect(service.search("Alpha", ["nodes"])).toHaveLength(1)
+    expect(service.search("Beta", "nodes")).toHaveLength(1)
+    expect(service.search("Alpha", "nodes")).toHaveLength(1)
     expect((await loadDirectoryState()).relays).toEqual([second, third])
     expect(previous.close).toHaveBeenCalledOnce()
     const requests = current.read.mock.calls.filter(([, filters]) => filters.some((f) => f.kinds?.includes(37195)))
@@ -102,7 +102,7 @@ describe("DirectoryService", () => {
     pending.next(overlay("late"))
     await waitForBootstrap(service)
     expect(service.search("Late")).toEqual([])
-    expect(service.search("Beta", ["nodes"])).toHaveLength(1)
+    expect(service.search("Beta", "nodes")).toHaveLength(1)
   })
 
   it.each([
@@ -137,7 +137,7 @@ describe("DirectoryService", () => {
     const stopAgain = service.start()
     await waitForBootstrap(service)
     expect(factory).toHaveBeenCalledOnce()
-    expect(service.search("Restarted", ["nodes"])).toHaveLength(1)
+    expect(service.search("Restarted", "nodes")).toHaveLength(1)
     stopAgain()
     expect(client.close).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
@@ -163,7 +163,7 @@ describe("DirectoryService", () => {
     await saveDirectoryState([old], {lastSyncAt: 123})
     const service = start(fakeRelays())
     await waitForBootstrap(service)
-    expect(service.search("cached", ["nodes"])).toMatchObject([{npub: nip19.npubEncode(event.pubkey)}])
+    expect(service.search("cached", "nodes")).toMatchObject([{npub: nip19.npubEncode(event.pubkey)}])
     await vi.advanceTimersByTimeAsync(5300)
     expect(service.search("")).toHaveLength(0)
     expect(await loadDirectoryState()).toMatchObject({

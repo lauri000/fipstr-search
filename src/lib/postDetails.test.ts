@@ -74,7 +74,7 @@ describe("original post details", () => {
     onTestFinished(service.start())
     await vi.waitFor(() => expect(service.getSnapshot().syncing).toBe(false))
     await tick(300)
-    const cards = service.search("", ["services"])
+    const cards = service.search("", "services")
     expect(cards).toHaveLength(2)
     const requests = () => client.read.mock.calls.filter(([, filters]) => filters.some((f) => f.ids || f.kinds?.includes(0)))
     expect(requests()).toEqual([])

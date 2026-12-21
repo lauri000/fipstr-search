@@ -105,7 +105,7 @@ describe("Web of Trust result groups", () => {
         kind: 1, created_at: now, tags: [], content: `https://${nip19.npubEncode(advert.pubkey)}.fips/`,
       }, generateSecretKey())
       const ranks = new Map([[mention.pubkey, 0]])
-      const results = () => partitionTrustResults(groupSiteResults(index.search("", ["services"], ranks)), "", 10)
+      const results = () => partitionTrustResults(groupSiteResults(index.search("", "services", ranks)), "", 10)
       index.ingest(mention)
       index.ingest(advert)
       expect(results()).toMatchObject({

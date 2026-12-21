@@ -118,7 +118,7 @@ const signalWave = (
 
 export default function App({service = directoryService}: AppProps) {
   const [view, setView] = useState<"search" | "settings">("search")
-  const [kinds, setKinds] = useState<ResultKind[]>([])
+  const [selectedKind, setSelectedKind] = useState<ResultKind>()
   const [query, setQuery] = useState(readQueryFromLocation)
   const [showMore, setShowMore] = useState(false)
   const [relayDraft, setRelayDraft] = useState("")
@@ -135,10 +135,10 @@ export default function App({service = directoryService}: AppProps) {
   const results = useMemo(
     // A restart replaces the index and its post subscriptions after hydration.
     () => view === "search" && snapshot.hydrated
-      ? groupSiteResults(service.search(trimmedQuery, kinds))
+      ? groupSiteResults(service.search(trimmedQuery, selectedKind))
       : [],
     // Progress reports alone do not change the local search results.
-    [service, snapshot.revision, snapshot.trust, snapshot.hydrated, trimmedQuery, kinds, view],
+    [service, snapshot.revision, snapshot.trust, snapshot.hydrated, trimmedQuery, selectedKind, view],
   )
 
   useEffect(() => {
@@ -155,7 +155,7 @@ export default function App({service = directoryService}: AppProps) {
   const displayed = visible.length + (showingMore ? more.length : 0)
   useEffect(() => {
     setShowMore(false)
-  }, [trimmedQuery, kinds, trust?.minimum, trust?.enabled, trust?.viewer])
+  }, [trimmedQuery, selectedKind, trust?.minimum, trust?.enabled, trust?.viewer])
 
   useEffect(() => {
     function handlePopState() {
@@ -184,14 +184,6 @@ export default function App({service = directoryService}: AppProps) {
       window.history.replaceState(window.history.state, "", nextUrl)
     }
   }, [query])
-
-  function toggleKind(kind: ResultKind) {
-    setKinds((current) => {
-      if (current.includes(kind)) return current.filter((value) => value !== kind)
-      const next = [...current, kind]
-      return next.length === FILTERS.length ? [] : next
-    })
-  }
 
   function handleOpenSettings() {
     setExpanded(snapshot.expanded ?? true)
@@ -240,11 +232,12 @@ export default function App({service = directoryService}: AppProps) {
 
   const live = snapshot.hydrated ? snapshot.progress?.live : undefined
   const loading = !snapshot.hydrated || snapshot.syncing
+  const filtered = Boolean(trimmedQuery || selectedKind)
   const emptyText = loading
     ? snapshot.status
-    : !trimmedQuery && !kinds.length
-      ? "No listings yet."
-      : `No matching ${kinds.length === 1 ? kinds[0] : "results"}.`
+    : filtered
+      ? `No matching ${selectedKind ?? "results"}.`
+      : "No listings yet."
 
   return (
     <main className={view === "search" ? "app app--search" : "app"}>
@@ -341,11 +334,11 @@ export default function App({service = directoryService}: AppProps) {
         <section className="search-shell" aria-label="Search FIPS services, exits and nodes">
           <div className="toolbar">
             <div aria-label="Filter results" className="result-filters" role="group">
-              <button aria-pressed={!kinds.length} onClick={() => setKinds([])} type="button">
+              <button aria-pressed={!selectedKind} onClick={() => setSelectedKind(undefined)} type="button">
                 <Icon name="All" /> All
               </button>
               {FILTERS.map((kind) => (
-                <button aria-pressed={kinds.includes(kind)} key={kind} onClick={() => toggleKind(kind)} type="button">
+                <button aria-pressed={selectedKind === kind} key={kind} onClick={() => setSelectedKind(kind)} type="button">
                   <Icon name={KIND_LABELS[kind]} /> {KIND_LABELS[kind]}s
                 </button>
               ))}
@@ -361,9 +354,9 @@ export default function App({service = directoryService}: AppProps) {
               <div className="empty-state" aria-live="polite">
                 <Icon name={loading ? "Scan" : "Search"} />
                 <p>{emptyText}</p>
-                {!loading && (trimmedQuery || kinds.length > 0) && (
+                {!loading && filtered && (
                   <button type="button" className="row-button" onClick={() => {
-                    setKinds([])
+                    setSelectedKind(undefined)
                     setQuery("")
                     searchInput.current?.focus()
                   }}>Show all listings</button>

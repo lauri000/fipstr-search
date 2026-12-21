@@ -42,7 +42,7 @@ async function startDirectory(events: Event[]) {
   const stop = service.start()
   onTestFinished(stop)
   await vi.waitFor(() => expect(service.getSnapshot().syncing).toBe(false))
-  const browse = () => service.search("", ["exits"])
+  const browse = () => service.search("", "exits")
   return {service, pool, receive: pool.receive, browse, stop}
 }
 
@@ -76,14 +76,13 @@ describe("DirectoryService exit discovery", () => {
     pool.read.mockClear()
     expect(service.getSnapshot().relays).toEqual(directoryRelays)
     expect(service.search(npub)).toHaveLength(3)
-    expect(service.search("", []).map((result) => result.kind)).toEqual(["exits", "services", "nodes"])
-    expect(service.search(npub, ["services"])).toMatchObject([{kind: "services", title: "Library"}])
-    expect(service.search(npub, ["exits", "nodes"]).map((result) => result.kind).sort()).toEqual(["exits", "nodes"])
-    expect(service.search("", ["services", "exits"])).toHaveLength(2)
+    expect(service.search("").map((result) => result.kind)).toEqual(["exits", "services", "nodes"])
+    expect(service.search(npub, "services")).toMatchObject([{kind: "services", title: "Library"}])
+    expect(service.search(npub, "exits")).toMatchObject([{kind: "exits", title: "North"}])
     expect(service.search("").filter((result) => result.url).map((result) => result.kind)).toEqual(["services"])
-    expect(service.search(npub, ["nodes"])).toMatchObject([{title: npub, overlayEndpoints: "UDP library.example.org:2121"}])
-    expect(service.search("Helsinki", ["exits"])).toMatchObject([{title: "North"}])
-    expect(service.search("Library", ["exits"])).toEqual([])
+    expect(service.search(npub, "nodes")).toMatchObject([{title: npub, overlayEndpoints: "UDP library.example.org:2121"}])
+    expect(service.search("Helsinki", "exits")).toMatchObject([{title: "North"}])
+    expect(service.search("Library", "exits")).toEqual([])
     receive(forged)
     receive(unrelated)
     expect(browse()).toMatchObject([{

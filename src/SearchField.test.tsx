@@ -23,7 +23,7 @@ it("focuses and selects the query with Ctrl or Cmd K only while the search view 
   expect(fireEvent.keyDown(window, {key: "k", ctrlKey: true})).toBe(true)
 })
 
-it("resets the query and all filters together from an empty search", () => {
+it("resets the query and selected category together from an empty search", () => {
   const snapshot = {status: "", hydrated: true, syncing: false, relays: []}
   render(<App service={{
     getSnapshot: () => snapshot,

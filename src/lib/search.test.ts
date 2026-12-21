@@ -68,7 +68,7 @@ describe("search index", () => {
     const index = buildSearchIndex([summary, name, exact])
 
     expect(searchDirectory(index, "  LIBRARY ").map(({id}) => id)).toEqual(["exact", "name", "summary"])
-    expect(searchDirectory(index, "Library", ["services", "exits"]).map(({id}) => id)).toEqual(["name", "summary"])
+    expect(searchDirectory(index, "Library", "services").map(({id}) => id)).toEqual(["summary"])
   })
 
   it("prefers an advertised transport over a rare URL path that mentions it", () => {
@@ -104,8 +104,8 @@ describe("search index", () => {
     for (const items of [entries, [...entries].reverse()]) {
       const index = buildSearchIndex(items)
       expect(searchDirectory(index, "").map(({id}) => id)).toEqual(expected)
-      expect(searchDirectory(index, "   ", []).map(({id}) => id)).toEqual(expected)
-      expect(searchDirectory(index, "", ["exits", "nodes", "exits"]).map(({id}) => id)).toEqual(["recent", "a", "node"])
+      expect(searchDirectory(index, "   ").map(({id}) => id)).toEqual(expected)
+      expect(searchDirectory(index, "", "exits").map(({id}) => id)).toEqual(["recent", "a"])
     }
   })
 })

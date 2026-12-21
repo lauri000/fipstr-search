@@ -172,7 +172,7 @@ describe("owner service snapshots", () => {
       content: ["/", "/chat", "/chat/", "/a?x=1#A", "/a?x=1#B"].map(p => site + p).join(" ")}, other)
     for (const event of [overlay, mention, signed([base, {...base, name: "Chat", path: "/chat"},
       {...base, name: "A", path: "/a?x=1#A"}, {...base, protocol: "ssh", name: "SSH", port: 22}])]) index.ingest(event)
-    const rows = () => index.search("", ["services"])
+    const rows = () => index.search("", "services")
     expect(rows()).toHaveLength(6)
     expect(groupSiteResults(rows())).toHaveLength(5)
     const root = rows().find(r => r.title === "Library")!
@@ -181,13 +181,13 @@ describe("owner service snapshots", () => {
     expect(index.search("Chat").some(row => row.ownerService?.name === "Chat" && row.postSources)).toBe(true)
     vi.setSystemTime((now + 86400) * 1000)
     index.expire()
-    expect(index.search("", ["nodes"])[0].overlayEndpoints).toBe("TCP nat")
+    expect(index.search("", "nodes")[0].overlayEndpoints).toBe("TCP nat")
     const fallback = rows().find(r => r.id === root.id)!
     expect(fallback.postSources).toMatchObject([{eventId: mention.id}])
     expect(fallback.ownerService).toBeUndefined()
     expect(groupSiteResults(rows())).toHaveLength(1)
     index.ingest(signed([], now + 2))
-    expect(index.search("", ["nodes"])).toHaveLength(1)
+    expect(index.search("", "nodes")).toHaveLength(1)
   })
 
   it.each(["announcements", "revisions"])("recovers the exact version 4 %s row only once", async table => {
@@ -271,8 +271,8 @@ it("keeps the dedicated service history in one subscription during a burst of ov
   const service = new DirectoryService([], () => client)
   onTestFinished(service.start())
   await vi.waitFor(() => expect(service.getSnapshot().hydrated).toBe(true))
-  expect(service.search("", ["services"])).toHaveLength(3)
-  expect(service.search("", ["nodes"])).toHaveLength(500)
+  expect(service.search("", "services")).toHaveLength(3)
+  expect(service.search("", "nodes")).toHaveLength(500)
   const calls = client.read.mock.calls.filter(([, , live]) => live)
   expect(calls).toHaveLength(1)
   expect(calls[0][0]).toBe("ws://127.0.0.1:7777")
@@ -359,7 +359,7 @@ it("keeps all four implicit web defaults and per-node mentions distinct across o
   const exit = finalizeEvent({kind: 30078, created_at: now, content: "",
     tags: [["d", "fips-exit"], ["v", "1"], ["access", "open"], ["expiration", String(now + 600)]]}, secret)
   for (const event of [mention, exit, signed(services)]) index.ingest(event)
-  const rows = () => index.search("", ["services"])
+  const rows = () => index.search("", "services")
   expect(rows()).toHaveLength(5)
   for (const {protocol, port} of services) {
     expect(rows().find(r => r.ownerService?.protocol === protocol)).toMatchObject({
@@ -380,7 +380,7 @@ it("keeps all four implicit web defaults and per-node mentions distinct across o
   index.ingest(signed([], now + 2))
   expect(rows()).toHaveLength(5)
   expect(rows().every(r => !r.ownerService && r.postSources?.[0].eventId === mention.id)).toBe(true)
-  expect(index.search("", ["exits"])).toHaveLength(1)
+  expect(index.search("", "exits")).toHaveLength(1)
 })
 
 it("preserves unrelated settings and the newest migration marker across a second database open", async () => {

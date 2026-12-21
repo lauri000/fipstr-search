@@ -169,9 +169,9 @@ describe("Web of Trust", () => {
     expect(requested.map(keys => keys.length)).toEqual([64, 1])
     expect(new Set(requested.flat())).toEqual(new Set([author, ...posts.map(post => post.pubkey)]))
     expect(directory.getSnapshot().trust).toMatchObject({total: 65, ranked: 0})
-    expect(directory.search("", ["services"])).toHaveLength(2)
+    expect(directory.search("", "services")).toHaveLength(2)
     expect(directory.search("books")[0].ownerService?.signer).toBe(owner.pubkey)
-    expect(directory.search("", ["nodes"])).toHaveLength(1)
+    expect(directory.search("", "nodes")).toHaveLength(1)
   })
 
   it("preserves search order and distinguishes an unranked author from a low score", async () => {

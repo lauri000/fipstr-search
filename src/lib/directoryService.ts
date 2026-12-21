@@ -51,8 +51,7 @@ export class DirectoryService implements DirectoryRuntime {
 
   getSnapshot = () => this.state
 
-  search = (query: string, kinds?: readonly ResultKind[]) =>
-    this.index.search(query, kinds, this.ranks)
+  search = (query: string, kind?: ResultKind) => this.index.search(query, kind, this.ranks)
 
   setTrust = (enabled: boolean, viewer?: string, minimum = this.state.trust?.minimum) => {
     const current = this.state.trust

@@ -40,8 +40,8 @@ function makeService(updateRelays = vi.fn(async () => undefined)): DirectoryRunt
   return {
     subscribe: () => () => undefined,
     getSnapshot: () => snapshot,
-    search: (query, kinds) => results.filter((result) =>
-      (!kinds?.length || kinds.includes(result.kind)) && result.title.toLowerCase().includes(query),
+    search: (query, kind) => results.filter((result) =>
+      (!kind || result.kind === kind) && result.title.toLowerCase().includes(query),
     ),
     start: () => () => undefined,
     updateRelays,
@@ -230,7 +230,7 @@ describe("App", () => {
     expect(screen.getByText("0 results")).toBeInTheDocument()
   })
 
-  it("starts with all results and combines filters without clearing the search", () => {
+  it("starts on All and switches categories without clearing the search", () => {
     const overlayResult: DirectorySearchResult = {
       kind: "nodes",
       id: "npub1overlaynode000000000000000000000000000000000000000000000000",
@@ -248,32 +248,32 @@ describe("App", () => {
       badges: ["self-advert", "udp", "tor", "nat", "stun"],
     }
     const service = makeService()
-    service.search = (query, kinds) => [...results, overlayResult].filter((result) =>
-      (!kinds?.length || kinds.includes(result.kind)) && result.summary.toLowerCase().includes(query),
+    service.search = (query, kind) => [...results, overlayResult].filter((result) =>
+      (!kind || result.kind === kind) && result.summary.toLowerCase().includes(query),
     )
     render(<App service={service} />)
 
-    expect(screen.queryByRole("tablist")).not.toBeInTheDocument()
     const filters = within(screen.getByRole("group", {name: "Filter results"}))
-    const all = filters.getByRole("button", {name: "All", pressed: true})
+    const active = () => filters.getByRole("button", {pressed: true})
+    const all = filters.getByRole("button", {name: "All"})
     const services = filters.getByRole("button", {name: "Services"})
     const nodes = filters.getByRole("button", {name: "Nodes"})
     const exits = filters.getByRole("button", {name: "Exits"})
     const input = screen.getByRole("searchbox")
     const list = screen.getByRole("region", {name: "Search results"})
+    expect(active()).toBe(all)
     expect(input).toHaveValue("")
     expect(screen.getByText("2 results")).toBeInTheDocument()
     expect(within(list).getAllByRole("heading").map((heading) => heading.textContent))
       .toEqual(["Alpha Relay", overlayResult.host])
 
     fireEvent.click(services)
-    expect(all).toHaveAttribute("aria-pressed", "false")
+    expect(active()).toBe(services)
     expect(list).not.toHaveTextContent(overlayResult.host)
     fireEvent.change(input, {target: {value: "nat"}})
     expect(list).toHaveTextContent("No matching services.")
     fireEvent.click(nodes)
-    expect(services).toHaveAttribute("aria-pressed", "true")
-    expect(nodes).toHaveAttribute("aria-pressed", "true")
+    expect(active()).toBe(nodes)
     expect(input).toHaveValue("nat")
     expect(list).toHaveTextContent(overlayResult.host)
     expect(screen.getByText("1 result")).toBeInTheDocument()
@@ -288,18 +288,14 @@ describe("App", () => {
     expect(within(list).queryByRole("button")).not.toBeInTheDocument()
 
     fireEvent.change(input, {target: {value: ""}})
-    expect(within(list).getAllByRole("article")).toHaveLength(2)
-    expect(all).toHaveAttribute("aria-pressed", "false")
-    fireEvent.click(services)
+    fireEvent.click(nodes)
+    expect(active()).toBe(nodes)
     expect(list).not.toHaveTextContent("Alpha Relay")
-    fireEvent.click(nodes)
-    expect(all).toHaveAttribute("aria-pressed", "true")
-    expect(list).toHaveTextContent("Alpha Relay")
-
-    fireEvent.click(services)
     fireEvent.click(exits)
-    fireEvent.click(nodes)
-    expect(all).toHaveAttribute("aria-pressed", "true")
-    expect(filters.getAllByRole("button", {pressed: true})).toHaveLength(1)
+    expect(active()).toBe(exits)
+    expect(list).toHaveTextContent("No matching exits.")
+    fireEvent.click(all)
+    expect(active()).toBe(all)
+    expect(within(list).getAllByRole("article")).toHaveLength(2)
   })
 })

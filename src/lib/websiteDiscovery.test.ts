@@ -54,7 +54,7 @@ describe("public website discovery", () => {
       expect(service.search("feed")).toHaveLength(0)
       onPost(live)
       expect(service.search("feed")[0]).toMatchObject({url: live.content})
-      expect(service.search("manual", ["nodes"])).toHaveLength(0)
+      expect(service.search("manual", "nodes")).toHaveLength(0)
       service.search("private local query")
       expect(pool.read).toHaveBeenCalledTimes(queryCount)
     } finally {
@@ -78,7 +78,7 @@ describe("public website discovery", () => {
 
     try {
       await vi.waitFor(() => expect(service.getSnapshot().syncing).toBe(false))
-      const results = service.search("library", ["services"])
+      const results = service.search("library", "services")
       expect(results).toHaveLength(1)
       const sources = [original, ...mentions].map((event) => ({
         eventId: event.id, authorPubkey: event.pubkey, createdAt: event.created_at, owner: event === original,
@@ -90,7 +90,7 @@ describe("public website discovery", () => {
       })
 
       await vi.advanceTimersByTimeAsync(5_300)
-      const [remaining] = service.search("library", ["services"])
+      const [remaining] = service.search("library", "services")
       expect(remaining.postSources).toEqual(sources.slice(1))
       expect(remaining.badges).not.toContain("owner-signed post")
       expect(remaining.badges).toContain("community mention")

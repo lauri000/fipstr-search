@@ -94,11 +94,11 @@ export class DirectoryIndex {
 
   search(
     query: string,
-    kinds?: readonly ResultKind[],
+    kind?: ResultKind,
     ranks?: ReadonlyMap<string, number>,
   ): DirectorySearchResult[] {
     // Annotate copies after MiniSearch has ordered them. Keep scores out of the index.
-    return searchDirectory(this.index, query, kinds).map(({sourceCount, lastSeenAt, ...result}) => {
+    return searchDirectory(this.index, query, kind).map(({sourceCount, lastSeenAt, ...result}) => {
       if (!ranks?.size || !result.postSources) return result
       result.postSources = result.postSources.map((post) => {
         const authorRank = ranks.get(post.authorPubkey)

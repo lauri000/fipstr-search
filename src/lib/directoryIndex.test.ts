@@ -42,12 +42,12 @@ describe("incremental directory index", () => {
     expect(index.ingest(advert(3, author, "bakery.example:2121"))).toBe(0)
     expect(index.entries.get(nip19.npubEncode(other))).toBe(unchanged)
     expect(index.search("Library")).toEqual([])
-    expect(index.search("Bakery", ["nodes"])).toMatchObject([{npub: target, overlayEndpoints: "UDP bakery.example:2121"}])
-    expect(index.search("Bakery", ["services"])).toEqual([])
+    expect(index.search("Bakery", "nodes")).toMatchObject([{npub: target, overlayEndpoints: "UDP bakery.example:2121"}])
+    expect(index.search("Bakery", "services")).toEqual([])
     expect(index.ingest(advert(4, author, "coffee.example:2121"))).toBe(0)
     expect(index.revision).toBe(4)
     expect(index.search("Bakery")).toEqual([])
-    expect(index.search("Coffee", ["nodes"])).toMatchObject([{npub: target}])
+    expect(index.search("Coffee", "nodes")).toMatchObject([{npub: target}])
   })
 
   it("never allocates records or revision markers for unsupported kind 37195 addresses", async () => {
@@ -87,7 +87,7 @@ describe("incremental directory index", () => {
     expect(index.ingest(mention)).toBe(0)
     expect(index.ingest(mention)).toBe(0)
     expect(index.revision).toBe(2)
-    expect(index.search("", ["services"])[0].ownerService?.eventId).toBe(owner.id)
+    expect(index.search("", "services")[0].ownerService?.eventId).toBe(owner.id)
     index.ingest(signedServices(key, now + 1, []))
     expect(index.search("")).toMatchObject([{
       badges: ["community mention"],

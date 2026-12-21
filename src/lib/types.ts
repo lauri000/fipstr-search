@@ -142,7 +142,7 @@ export type DirectoryRuntime = {
   setTrust?: (enabled: boolean, viewer?: string, minimum?: number) => void
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => DirectorySnapshot
-  search: (query: string, kinds?: readonly ResultKind[]) => DirectorySearchResult[]
+  search: (query: string, kind?: ResultKind) => DirectorySearchResult[]
   watchPost?: (source: PostSource, listener: (details: PostDetails) => void) => () => void
   watchCachedPost?: DirectoryRuntime["watchPost"]
   start: () => () => void

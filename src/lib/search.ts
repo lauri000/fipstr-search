@@ -71,10 +71,10 @@ function matchPriority(result: StoredSearchResult, query: string) {
   return Array.isArray(fields) && fields.some((field) => directFields.has(field)) ? 1 : 0
 }
 
-export function searchDirectory(index: MiniSearch<SearchDocument>, query: string, kinds: readonly ResultKind[] = []) {
+export function searchDirectory(index: MiniSearch<SearchDocument>, query: string, kind?: ResultKind) {
   const trimmed = query.trim()
   const results = index.search(trimmed || MiniSearch.wildcard, {
-    filter: kinds.length ? (result) => kinds.includes(result.kind) : undefined,
+    filter: kind ? (result) => result.kind === kind : undefined,
     prefix: trimmed.length >= 2,
     fuzzy: trimmed.length > 3 ? 0.2 : false,
   }) as unknown as StoredSearchResult[]
