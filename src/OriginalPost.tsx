@@ -1,12 +1,14 @@
 import * as nip19 from "nostr-tools/nip19"
-import {type ReactNode, useEffect, useId, useMemo, useRef, useState} from "react"
+import {createContext, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState} from "react"
 
 import ResultRow, {SiteLink} from "./ResultRow"
 import {isPublicHost} from "./lib/monitors"
 import type {DirectoryRuntime, DirectorySearchResult, PostDetails, PostSource} from "./lib/types"
 import {websiteMatches} from "./lib/websiteUrls"
 
-type PostOptions = {watchPost: DirectoryRuntime["watchPost"]; isolated: boolean}
+// Only the extra results use a separate, explicit action to fetch missing posts.
+export const PostLoader = createContext<DirectoryRuntime["watchPost"]>(undefined)
+export type PostOptions = {watchPost: DirectoryRuntime["watchPost"]; isolated: boolean}
 type MentionedSite = {id: string; urls: string[]; sources: Map<string, PostSource>}
 
 // Use the highest ranked matching URL as the destination, even when the note
@@ -87,15 +89,18 @@ function postBody(content: string) {
 }
 
 function OriginalPost({source, watchPost, isolated}: PostOptions & {source: PostSource}) {
+  const loadPost = useContext(PostLoader)
   const {eventId, authorPubkey, createdAt, owner} = source
   const [details, setDetails] = useState<PostDetails>()
   const [full, setFull] = useState(false)
+  const [requested, setRequested] = useState(false)
+  const watch = requested && loadPost ? loadPost : watchPost
   const bodyId = useId()
   const element = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!watchPost) return
-    const load = () => watchPost({eventId, authorPubkey, createdAt, owner}, setDetails)
-    if (typeof IntersectionObserver === "undefined" || !element.current) return load()
+    if (!watch) return
+    const load = () => watch({eventId, authorPubkey, createdAt, owner}, setDetails)
+    if (requested || typeof IntersectionObserver === "undefined" || !element.current) return load()
     let stop: (() => void) | undefined
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
@@ -107,7 +112,7 @@ function OriginalPost({source, watchPost, isolated}: PostOptions & {source: Post
     }, {rootMargin: "400px"})
     observer.observe(element.current)
     return () => { observer.disconnect(); stop?.() }
-  }, [watchPost, eventId, authorPubkey, createdAt, owner])
+  }, [watch, requested, eventId, authorPubkey, createdAt, owner])
 
   const npub = nip19.npubEncode(authorPubkey)
   const content = details?.content
@@ -118,13 +123,14 @@ function OriginalPost({source, watchPost, isolated}: PostOptions & {source: Post
   const author = details?.name || shortNpub(npub)
   const date = new Date(createdAt * 1000)
   return (
-    <div className="original-post" ref={element} aria-busy={!!watchPost && !details}>
+    <div className="original-post" ref={element} aria-busy={!!watch && !details}>
       <div className="post-byline">
         <Avatar name={author} picture={isolated ? undefined : avatarUrl(details?.picture)} />
         <div>
           <div className="post-author">
             <strong dir="auto">{author}</strong>
             {details?.name && <span title={npub}>{shortNpub(npub)}</span>}
+            {source.authorRank !== undefined && <span>Author rank {source.authorRank}/100</span>}
           </div>
           <div className="post-meta">
             {Number.isFinite(date.getTime()) && (
@@ -136,6 +142,12 @@ function OriginalPost({source, watchPost, isolated}: PostOptions & {source: Post
           </div>
         </div>
       </div>
+      {!body && loadPost && (
+        <button type="button" className="row-button" onClick={() => setRequested(!requested)}
+          title="Request this post and its author’s profile from relays">
+          {requested ? "Stop loading source post" : "Load source post"}
+        </button>
+      )}
       {body && (
         <>
           <div id={bodyId} className="post-text" dir="auto">{body}</div>

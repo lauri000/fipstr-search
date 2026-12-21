@@ -32,6 +32,7 @@ export type PostDetails = {content?: string; name?: string; picture?: string}
 export type PostSource = {
   eventId: string
   authorPubkey: string
+  authorRank?: number
   createdAt: number
   owner: boolean
 }
@@ -100,7 +101,19 @@ export type DirectorySearchResult = ResultFields & {
   score?: number
 }
 
+export type TrustSnapshot = {
+  enabled: boolean
+  minimum: number
+  state: "off" | "loading" | "ready" | "unavailable"
+  source: "shared" | "personal"
+  viewer?: string
+  relay?: string
+  ranked: number
+  total: number
+}
+
 export type DirectorySnapshot = {
+  trust?: TrustSnapshot
   status: string
   hydrated: boolean
   syncing: boolean
@@ -126,10 +139,12 @@ export type MetaRecord = {
 }
 
 export type DirectoryRuntime = {
+  setTrust?: (enabled: boolean, viewer?: string, minimum?: number) => void
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => DirectorySnapshot
   search: (query: string, kinds?: readonly ResultKind[]) => DirectorySearchResult[]
   watchPost?: (source: PostSource, listener: (details: PostDetails) => void) => () => void
+  watchCachedPost?: DirectoryRuntime["watchPost"]
   start: () => () => void
   updateRelays: (relays: string[], expanded?: boolean) => Promise<void>
 }

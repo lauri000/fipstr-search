@@ -5,6 +5,7 @@ import {DEFAULT_RELAYS, getDefaultRelays} from "./defaultRelays"
 import {DirectoryIndex} from "./directoryIndex"
 import {Discovery, LOOKUP_RELAYS, SEARCH_RELAYS} from "./discovery"
 import {ApplesauceClient, type RelayClient} from "./relayClient"
+import {initialTrust, saveTrust, trustStatus, trustUpdates} from "./trust"
 import type {DirectoryRuntime, DirectorySnapshot, PostDetails, PostSource, ResultKind} from "./types"
 
 function configured(relays: string[]) {
@@ -26,6 +27,9 @@ export class DirectoryService implements DirectoryRuntime {
   private readonly changes = new Subject<void>()
   private index = new DirectoryIndex()
   private run?: Subscription
+  private client?: RelayClient
+  private trustRun?: Subscription
+  private ranks?: ReadonlyMap<string, number>
   private session?: Discovery
   private expiry?: ReturnType<typeof setTimeout>
   private state: DirectorySnapshot
@@ -34,6 +38,7 @@ export class DirectoryService implements DirectoryRuntime {
     const isolated = Boolean(import.meta.env.VITE_USE_LOCAL_RELAY || import.meta.env.VITE_USE_TEST_RELAY)
     const initial = isolated ? getDefaultRelays() : configured(relays)
     this.state = {
+      trust: isolated ? undefined : initialTrust(),
       status: "Loading cached directory...", hydrated: false, syncing: true,
       relays: initial, expanded: false, isolated,
     }
@@ -47,10 +52,32 @@ export class DirectoryService implements DirectoryRuntime {
   getSnapshot = () => this.state
 
   search = (query: string, kinds?: readonly ResultKind[]) =>
-    this.index.search(query, kinds)
+    this.index.search(query, kinds, this.ranks)
+
+  setTrust = (enabled: boolean, viewer?: string, minimum = this.state.trust?.minimum) => {
+    const current = this.state.trust
+    if (!current || minimum === undefined || !Number.isInteger(minimum) || minimum < 0 || minimum > 100) return
+    if (current.enabled !== enabled || minimum !== current.minimum) saveTrust(enabled, minimum)
+    if (current.enabled !== enabled || current.viewer !== viewer) this.restartTrust(enabled, viewer, minimum)
+    else if (current.minimum !== minimum) this.setState({trust: {...current, minimum}})
+  }
+
+  private restartTrust(enabled: boolean, viewer: string | undefined, minimum: number) {
+    this.trustRun?.unsubscribe()
+    this.ranks = undefined
+    this.setState({trust: trustStatus(enabled, viewer, minimum)})
+    if (!enabled || !this.client) return
+    this.trustRun = trustUpdates(this.client, this.index, viewer).subscribe(({ranks, trust}) => {
+      this.ranks = ranks
+      this.setState({trust: {...trust, minimum: this.state.trust?.minimum ?? minimum}})
+    })
+  }
 
   watchPost = (source: PostSource, listener: (details: PostDetails) => void) =>
     this.index.posts.watch(source, listener)
+
+  watchCachedPost = (source: PostSource, listener: (details: PostDetails) => void) =>
+    this.index.posts.watch(source, listener, true)
 
   start = () => {
     if (this.run) return this.stop
@@ -97,22 +124,28 @@ export class DirectoryService implements DirectoryRuntime {
     if (!this.run) return
     this.run.unsubscribe()
     this.run = undefined
+    this.trustRun?.unsubscribe()
+    this.ranks = undefined
     this.index.posts.stop()
     this.session?.stop()
     this.session = undefined
+    this.client = undefined
     clearTimeout(this.expiry)
     this.flush()
   }
 
   private connect() {
+    this.trustRun?.unsubscribe()
     this.index.posts.disconnect()
     this.session?.stop()
-    const client = this.createClient()
+    const client = this.client = this.createClient()
     const {relays, expanded, isolated} = this.state
     this.index.posts.connect(client, isolated ? relays : SEARCH_RELAYS, isolated ? relays : LOOKUP_RELAYS)
     this.session = new Discovery(client, this.index, {relays, expanded: !!expanded, isolated: !!isolated},
       () => this.changes.next(), this.cacheError)
     this.session.start()
+    const {trust} = this.state
+    if (trust) this.restartTrust(trust.enabled, trust.viewer, trust.minimum)
     this.refresh()
   }
 

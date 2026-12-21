@@ -23,6 +23,9 @@ Discovery now owns the relay schedule. The application service only coordinates 
 flowchart LR
   App --> DirectoryService
   DirectoryService -->|settings| Discovery
+  DirectoryService -->|post authors| Trust
+  Trust -->|provider and rank reads| RelayPool
+  Trust -->|cached ranks| Dexie
   Discovery -->|bounded reads| RelayPool
   RelayPool <--> Relays
   Discovery -->|verified events| DirectoryIndex
@@ -40,6 +43,8 @@ flowchart TD
   main --> React
   main --> App
   App --> ExitDetails
+  App --> TrustControls
+  App --> trustResults
   App --> directoryService
   directoryService --> db
   directoryService --> defaultRelays
@@ -47,6 +52,9 @@ flowchart TD
   directoryService --> RxJS
   directoryService --> directoryIndex
   directoryService --> discovery
+  directoryService --> trust
+  trust --> relayClient
+  trust --> db
   directoryIndex --> directoryRecords
   directoryIndex --> search --> MiniSearch
   directoryRecords --> normalize
@@ -172,7 +180,12 @@ stateDiagram-v2
 The app uses the configured relays plus the upstream FIPS and exit relays for live reads.
 The five initial configured URLs overlap the exit and FIPS URLs. The default union contains nine live destinations.
 The two original full-text relays receive separate temporary requests.
-The original ten distinct URLs and `offchain.pub` give eleven fixed destinations.
+The original ten distinct URLs and `offchain.pub` give eleven fixed discovery destinations.
+
+[Web of Trust](web-of-trust.md) uses the same relay pool for separate kind 10040 and 30382 reads.
+By default it contacts `scores.brainstorm.world` when the directory has public post authors.
+Selecting a personal provider also queries `relay.damus.io` and `nos.lol` for the public preference and can select a different score relay.
+Scores annotate search results after sorting. The interface applies the minimum after grouping posts by site.
 
 | Feed | Filter and initial history per relay |
 | --- | --- |

@@ -4,17 +4,20 @@ import {
   startTransition,
   useDeferredValue,
   useEffect,
+  useId,
   useMemo,
   useState,
   useSyncExternalStore,
 } from "react"
 
 import ExitDetails from "./ExitDetails"
-import {groupSiteResults, PostSources, SiteCard} from "./OriginalPost"
+import {groupSiteResults, PostLoader, type PostOptions, PostSources, SiteCard} from "./OriginalPost"
 import ResultRow, {Facts} from "./ResultRow"
+import {TrustControls, TrustSettings} from "./TrustControls"
 import {DEFAULT_RELAYS} from "./lib/defaultRelays"
 import {directoryService} from "./lib/directoryService"
 import {EXIT_RELAYS} from "./lib/exitAdvert"
+import {partitionTrustResults} from "./lib/trustResults"
 import type {DirectoryRuntime, DirectorySearchResult, ResultKind} from "./lib/types"
 
 type AppProps = {
@@ -30,11 +33,8 @@ const SEARCH_PARAM = "q"
 const FILTERS = ["services", "exits", "nodes"] as const
 const KIND_LABELS: Record<ResultKind, string> = {services: "Service", exits: "Exit", nodes: "Node"}
 
-type ResultListProps = {
+type ResultListProps = PostOptions & {
   results: ReturnType<typeof groupSiteResults>
-  watchPost: DirectoryRuntime["watchPost"]
-  isolated: boolean
-  emptyText: string
 }
 
 function overlayFacts(result: DirectorySearchResult) {
@@ -46,7 +46,7 @@ function overlayFacts(result: DirectorySearchResult) {
   return [...endpoints, ...capabilities]
 }
 
-type DirectoryRowProps = Pick<ResultListProps, "watchPost" | "isolated"> & {result: DirectorySearchResult}
+type DirectoryRowProps = PostOptions & {result: DirectorySearchResult}
 
 function DirectoryRow({result, watchPost, isolated}: DirectoryRowProps) {
   const {host, ownerService: owner} = result
@@ -61,27 +61,21 @@ function DirectoryRow({result, watchPost, isolated}: DirectoryRowProps) {
   )
 }
 
-const ResultList = memo(function ResultList({results, emptyText, ...options}: ResultListProps) {
+const ResultList = memo(function ResultList({results, ...options}: ResultListProps) {
   return (
-    <section className="results" aria-label="Search results">
-      {results.length ? (
-        <ol className="result-list" role="list">
-          {results.map((result) => (
-            <li key={result.id}>
-              {"urls" in result ? (
-                <SiteCard site={result} watchPost={options.watchPost} isolated={options.isolated} />
-              ) : result.exit ? (
-                <ExitDetails exit={result.exit} npub={result.npub} />
-              ) : (
-                <DirectoryRow result={result} {...options} />
-              )}
-            </li>
-          ))}
-        </ol>
-      ) : (
-        <p className="empty-state">{emptyText}</p>
-      )}
-    </section>
+    <ol className="result-list" role="list">
+      {results.map((result) => (
+        <li key={result.id}>
+          {"urls" in result ? (
+            <SiteCard site={result} {...options} />
+          ) : result.exit ? (
+            <ExitDetails exit={result.exit} npub={result.npub} />
+          ) : (
+            <DirectoryRow result={result} {...options} />
+          )}
+        </li>
+      ))}
+    </ol>
   )
 })
 
@@ -139,10 +133,13 @@ export default function App({service = directoryService}: AppProps) {
   const [view, setView] = useState<"search" | "settings">("search")
   const [kinds, setKinds] = useState<ResultKind[]>([])
   const [query, setQuery] = useState(readQueryFromLocation)
+  const [showMore, setShowMore] = useState(false)
   const [relayDraft, setRelayDraft] = useState("")
   const [expanded, setExpanded] = useState(false)
   const [savingRelays, setSavingRelays] = useState(false)
   const [flashMessage, setFlashMessage] = useState<FlashMessage | null>(null)
+  const moreId = useId()
+  const moreDescriptionId = useId()
 
   const snapshot = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
   const deferredQuery = useDeferredValue(query)
@@ -153,13 +150,24 @@ export default function App({service = directoryService}: AppProps) {
       ? groupSiteResults(service.search(trimmedQuery, kinds))
       : [],
     // Progress reports alone do not change the local search results.
-    [service, snapshot.revision, snapshot.hydrated, trimmedQuery, kinds, view],
+    [service, snapshot.revision, snapshot.trust, snapshot.hydrated, trimmedQuery, kinds, view],
   )
 
   useEffect(() => {
     const stop = service.start()
     return stop
   }, [service])
+
+  const trust = snapshot.trust
+  const minimum = trust?.enabled && trust.state === "ready"
+    ? trust.minimum : 0
+  const {visible, more} = useMemo(() => partitionTrustResults(results, trimmedQuery, minimum),
+    [results, trimmedQuery, minimum])
+  const showingMore = showMore || visible.length === 0
+  const displayed = visible.length + (showingMore ? more.length : 0)
+  useEffect(() => {
+    setShowMore(false)
+  }, [trimmedQuery, kinds, trust?.minimum, trust?.enabled, trust?.viewer])
 
   useEffect(() => {
     function handlePopState() {
@@ -265,8 +273,11 @@ export default function App({service = directoryService}: AppProps) {
         {view === "settings" ? <BackIcon /> : <SettingsIcon />}
       </button>
       {view === "settings" ? (
-        <section className="settings-shell" aria-label="Relay settings">
-          <h1 className="brand brand--settings">Relay Settings</h1>
+        <section className="settings-shell" aria-label={trust ? "Settings" : "Relay settings"}>
+          <h1 className="brand brand--settings">{trust ? "Settings" : "Relay Settings"}</h1>
+          {trust && service.setTrust && (
+            <TrustSettings trust={trust} onChange={service.setTrust} />
+          )}
           <form className="settings-form" onSubmit={handleRelaySave}>
             <section className="settings-section">
               <h2>Configured relays</h2>
@@ -360,16 +371,39 @@ export default function App({service = directoryService}: AppProps) {
               ))}
             </div>
             <p aria-live="polite" className="status result-count">
-              {loading && !results.length ? "" : `${results.length} result${results.length === 1 ? "" : "s"}`}
+              {loading && !displayed ? "" : `${displayed} result${displayed === 1 ? "" : "s"}`}
             </p>
           </div>
+          {trust && service.setTrust && <TrustControls trust={trust} onChange={service.setTrust} />}
           {snapshot.error ? <p className="status status--error">{snapshot.error}</p> : null}
-          <ResultList
-            results={results}
-            watchPost={service.watchPost}
-            isolated={!!snapshot.isolated}
-            emptyText={emptyText}
-          />
+          <section className="results" aria-label="Search results">
+            {!displayed && <p className="empty-state">{emptyText}</p>}
+            {visible.length > 0 && (
+              <ResultList results={visible} watchPost={service.watchPost} isolated={!!snapshot.isolated} />
+            )}
+            {more.length > 0 && (
+              <>
+                <div className="trust-more">
+                  <p id={moreDescriptionId}>{visible.length
+                    ? `More services with source ranks below ${minimum}.`
+                    : `All matches have source ranks below ${minimum}. Showing all results.`}</p>
+                  {visible.length > 0 && (
+                    <button className="row-button" type="button" aria-controls={moreId} aria-expanded={showingMore}
+                      aria-describedby={moreDescriptionId} onClick={() => setShowMore(!showMore)}>
+                      {showingMore ? "Show fewer results" : `Show ${more.length} more result${more.length === 1 ? "" : "s"}`}
+                    </button>
+                  )}
+                </div>
+                <div id={moreId} hidden={!showingMore}>
+                  {showingMore && (
+                    <PostLoader value={service.watchPost}>
+                      <ResultList results={more} watchPost={service.watchCachedPost} isolated />
+                    </PostLoader>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
         </section>
       )}
     </main>

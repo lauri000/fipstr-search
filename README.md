@@ -22,7 +22,7 @@ pnpm preview --host 127.0.0.1
 
 ## Directory and privacy
 
-- The directory shows all results at startup. Select **Services**, **Exits** and **Nodes** in any combination.
+- The directory starts with all categories selected. Select **Services**, **Exits** and **Nodes** in any combination.
 - Select **All** to clear the filters. The search text stays in the box.
 - The directory groups endpoints by target, protocol, effective port and path.
 - Without search text, services and exits precede nodes. The directory uses distinct signers and then recency to rank results.
@@ -34,9 +34,17 @@ The browser stores relay settings and records in IndexedDB. Search text stays in
 New links and OpenSearch use the `#q=` fragment. The app converts old `?q=` bookmarks on load.
 A server can see a legacy query in the initial HTTP request before this conversion. User queries never enter Nostr filters.
 
+### Web of Trust
+
+[Web of Trust](docs/web-of-trust.md) is on by default. When every author mentioning a service ranks below 10 out of 100, select **Show more** to see it.
+Unknown ranks, exact addresses, owner-signed services, nodes and exits stay visible. Change **Minimum rank** in **Settings** or switch Web of Trust off to stop lookups.
+
+The shared score relay at `scores.brainstorm.world` sees your IP address and public post authors’ keys.
+**Use my Nostr provider** optionally reads your public key from a browser extension for this page session. Lookup relays receive that key to find your public provider.
+
 ## Relay settings
 
-Search is read-only. Add relays here to include their listings. The browser never asks for an extension login or a signature.
+Search is read-only. Add relays here to include their listings. The app never asks for a signature or publishes events.
 
 The app also reads the upstream FIPS and exit relays. These include `offchain.pub`.
 It runs the fixed search `.fips` on `search.nos.today` and `relay.ditto.pub`.
@@ -47,7 +55,7 @@ These feeds operate without a relay monitor.
 Expanded discovery is off by default. Each additional relay can see your IP address and the requested filters.
 The two relay-list lookup services can see which public authors the directory knows.
 
-1. Open **Relay Settings**.
+1. Open **Settings**.
 2. Select **Expand discovery to public relays**.
 3. Select **Save relays**.
 
@@ -70,7 +78,7 @@ VITE_USE_TEST_RELAY=true pnpm dev --host 127.0.0.1
 
 Local mode uses `ws://127.0.0.1:7777`. Test mode uses the public relay `wss://temp.iris.to/`.
 Test mode takes precedence if both flags are set. Each mode has a separate cache.
-All reads use the selected override. The app disables relay edits and expanded discovery in these modes.
+All reads use the selected override. The app disables relay edits, expanded discovery and Web of Trust in these modes.
 
 ## Design and verification
 

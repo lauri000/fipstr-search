@@ -11,7 +11,7 @@ import type {AnnouncementRecord, PostDetails, PostSource} from "./types"
 
 const BATCH_SIZE = 64
 const RETRY_MS = 60_000
-type Watch = {source: PostSource; listener: (details: PostDetails) => void}
+type Watch = {source: PostSource; listener: (details: PostDetails) => void; cachedOnly: boolean}
 type Profile = {eventId: string; createdAt: number; expiresAt?: number; details: PostDetails}
 
 function cache<T>(map: Map<string, T>, key: string, value: T, limit: number) {
@@ -97,14 +97,14 @@ export class PostDetailsStore {
     listener({content: this.notes.get(source.eventId), ...details})
   }
 
-  watch(source: PostSource, listener: Watch["listener"]) {
+  watch(source: PostSource, listener: Watch["listener"], cachedOnly = false) {
     const record = this.sources.get(source.eventId)
     if (!record || record.authorPubkey !== source.authorPubkey || record.createdAt !== source.createdAt
       || (record.expiresAt ?? Infinity) <= Date.now() / 1000) return () => {}
-    const watch = {source, listener}
+    const watch = {source, listener, cachedOnly}
     this.watches.add(watch)
     this.emit(watch)
-    this.schedule()
+    if (!cachedOnly) this.schedule()
     return () => {
       this.watches.delete(watch)
       if (!this.watches.size) this.cancel()
@@ -154,6 +154,8 @@ export class PostDetailsStore {
       else keys.add(key)
     }
     for (const watch of this.watches) {
+      // Disclosing extra results can reuse text received through discovery, without starting a lookup.
+      if (watch.cachedOnly) continue
       const {eventId, authorPubkey} = watch.source
       if (!this.notes.has(eventId)) request(ids, eventId)
       const profile = this.profiles.get(authorPubkey)

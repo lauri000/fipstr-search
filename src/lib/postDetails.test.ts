@@ -51,6 +51,22 @@ describe("original post details", () => {
     vi.unstubAllEnvs()
   })
 
+  it("reuses discovered text without looking up posts or profiles when revealing more results", async () => {
+    const post = note("/more")
+    const index = restored(post)
+    const client = fakeRelays()
+    index.posts.connect(client, [search], [profiles])
+    const listener = vi.fn()
+    const stop = index.posts.watch(source(post), listener, true)
+    expect(listener).toHaveBeenCalledWith({content: undefined})
+    await tick()
+    index.ingest(post)
+    expect(listener).toHaveBeenLastCalledWith({content: post.content})
+    await tick()
+    expect(client.read).not.toHaveBeenCalled()
+    stop()
+  })
+
   it("uses the original verified note immediately, shares one profile lookup and persists no post text", async () => {
     const post = note("/a and " + host + "/b")
     const client = fakeRelays([post, profile({name: "alice", display_name: "Alice", picture: "https://images.example/a"})])

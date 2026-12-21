@@ -142,7 +142,7 @@ input {
   background: #0e665c;
 }
 
-:is(a, button, input[type="checkbox"]):focus-visible {
+:is(a, button, input[type="checkbox"], input[type="range"]):focus-visible {
   outline: 2px solid var(--teal);
   outline-offset: 3px;
 }
@@ -150,6 +150,90 @@ input {
 .result-count {
   font-variant-numeric: tabular-nums;
   margin-inline-start: auto;
+}
+
+.trust-controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 14px;
+  color: var(--quiet);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.trust-controls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  color: #25190d;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.trust-controls input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--teal);
+}
+
+.trust-controls > div {
+  grid-column: 1 / -1;
+}
+
+.trust-controls p {
+  margin: 8px 0 0;
+}
+
+.trust-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding-block: 12px;
+  border-top: var(--rule);
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+
+.trust-more p {
+  margin: 0;
+}
+
+.trust-settings {
+  border-bottom: var(--rule);
+  padding-bottom: 16px;
+}
+
+.trust-settings p {
+  color: var(--quiet);
+  font-size: 0.875rem;
+}
+
+.trust-settings [role="status"] {
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.trust-minimum {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trust-minimum input {
+  grid-column: 1 / -1;
+  margin: 0;
+  min-width: 0;
+  min-height: 36px;
+  accent-color: var(--teal);
+  cursor: pointer;
 }
 
 .search-form {
@@ -629,6 +713,14 @@ h2.result-address {
 }
 
 @media (max-width: 720px) {
+  .trust-controls {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .trust-controls [role="status"] {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+
   .app {
     padding-inline: 16px;
   }
@@ -670,6 +762,8 @@ h2.result-address {
 
 @media (pointer: coarse) {
   .row-button,
+  .trust-controls label,
+  .trust-minimum input,
   .settings-toggle,
   .result-filters button {
     min-height: 44px;
