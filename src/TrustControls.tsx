@@ -1,5 +1,6 @@
 import {useId, useRef, useState} from "react"
 
+import {Icon} from "./Icon"
 import type {DirectoryRuntime, TrustSnapshot} from "./lib/types"
 
 type TrustProps = {
@@ -34,20 +35,22 @@ export function TrustControls({trust, onChange}: TrustProps) {
   const statusId = useId()
   const helpId = useId()
   return (
-    <div className="trust-controls">
-      <label>
+    <>
+      <label className="trust-toggle">
         <input type="checkbox" checked={trust.enabled} aria-describedby={statusId}
           onChange={(event) => onChange(event.target.checked)} />
         Web of Trust
       </label>
-      <span role="status" id={statusId}>{trustStatus(trust)}</span>
-      <button type="button" className="row-button" aria-expanded={expanded} aria-controls={helpId}
-        onClick={() => setExpanded(!expanded)}>How it works</button>
-      <div id={helpId} hidden={!expanded}>
+      <span className="trust-status" role="status" id={statusId}>{trustStatus(trust)}</span>
+      <button type="button" className="trust-help-toggle" title="How it works" aria-label="How it works"
+        aria-expanded={expanded} aria-controls={helpId} onClick={() => setExpanded(!expanded)}>
+        <Icon name="Info" />
+      </button>
+      <div className="trust-help" id={helpId} hidden={!expanded}>
         <p>Change the minimum rank in Settings. Set it to 0 to see all results.</p>
         <TrustExplanation trust={trust} />
       </div>
-    </div>
+    </>
   )
 }
 

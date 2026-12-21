@@ -157,6 +157,25 @@ describe("App", () => {
     expect(input).toHaveValue("alpha")
   })
 
+  it("shows live feeds only for the current directory and distinguishes syncing from offline", () => {
+    const service = makeService()
+    const progress = {live: 2, checked: 5, candidates: 7, responsive: 3, active: 1}
+    let state = {...snapshot, hydrated: false, syncing: true, progress}
+    service.getSnapshot = () => state
+    const {rerender} = render(<App service={service} />)
+    expect(screen.queryByText("2 live feeds")).toBeNull()
+
+    state = {...state, hydrated: true, progress: {...progress, live: 0}}
+    rerender(<App service={service} />)
+    expect(screen.getByText("Syncing…")).toBeVisible()
+    state = {...state, syncing: false}
+    rerender(<App service={service} />)
+    expect(screen.getByText("0 live feeds")).toBeVisible()
+    state = {...state, progress: {...progress, live: 1}}
+    rerender(<App service={service} />)
+    expect(screen.getByText("1 live feed")).toBeVisible()
+  })
+
   it("separates live subscriptions from saved discovery counters and keeps the warning with the option", async () => {
     const service = makeService()
     const state = {...snapshot, expanded: true, progress: {live: 7, candidates: 54, checked: 13, responsive: 6, active: 3}}

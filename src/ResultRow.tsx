@@ -1,7 +1,9 @@
 import {Fragment, type ReactNode, useId} from "react"
 
+import {Icon} from "./Icon"
+
 type ResultRowProps = {
-  label: string
+  label: "Service" | "Node" | "Exit" | "FIPS site" | "WebSocket"
   source: string[]
   name?: string
   address: string
@@ -41,22 +43,22 @@ export default function ResultRow({label, source, name, address, action, childre
 
   return (
     <article className="result-row" aria-labelledby={headingId}>
-      <div className="result-bar">
-        <div className="result-meta">
-          <span className="result-type">{label}</span>
-          <Facts items={source} />
-        </div>
+      <span className="result-type" data-type={label}><Icon name={label} /> {label}</span>
+      <div className="result-meta">
+        <Facts items={source} />
         {action}
       </div>
-      {name && name !== address ? (
-        <>
-          <h2 id={headingId} className="result-name">{name}</h2>
-          <p className="result-address">{destination}</p>
-        </>
-      ) : (
-        <h2 id={headingId} className="result-address" aria-label={address}>{destination}</h2>
-      )}
-      {children}
+      <div className="result-content">
+        {name && name !== address ? (
+          <>
+            <h2 id={headingId} className="result-name">{name}</h2>
+            <p className="result-address">{destination}</p>
+          </>
+        ) : (
+          <h2 id={headingId} className="result-address" aria-label={address}>{destination}</h2>
+        )}
+        {children}
+      </div>
     </article>
   )
 }

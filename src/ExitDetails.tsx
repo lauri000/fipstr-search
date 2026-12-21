@@ -1,5 +1,6 @@
 import {useState} from "react"
 
+import {Icon} from "./Icon"
 import ResultRow, {Facts} from "./ResultRow"
 import type {ExitAdvert} from "./lib/exitAdvert"
 
@@ -29,7 +30,7 @@ export default function ExitDetails({exit, npub}: {exit: ExitAdvert; npub: strin
   ]
   const copy = (
     <>
-      <button className="row-button" onClick={copyNpub} type="button">Copy npub</button>
+      <button className="row-button" onClick={copyNpub} type="button"><Icon name="Copy" /> Copy npub</button>
       {copyStatus && (
         <p className={copyStatus === "copied" ? "status--success" : "status--error"} role="status">
           {copyStatus === "copied" ? "Copied npub." : "Couldn’t copy. Select the npub and copy it manually."}

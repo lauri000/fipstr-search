@@ -6,13 +6,16 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react"
 
 import ExitDetails from "./ExitDetails"
+import {Icon} from "./Icon"
 import {groupSiteResults, PostLoader, type PostOptions, PostSources, SiteCard} from "./OriginalPost"
 import ResultRow, {Facts} from "./ResultRow"
+import SearchField from "./SearchField"
 import {TrustControls, TrustSettings} from "./TrustControls"
 import {DEFAULT_RELAYS} from "./lib/defaultRelays"
 import {directoryService} from "./lib/directoryService"
@@ -31,7 +34,7 @@ type FlashMessage = {
 
 const SEARCH_PARAM = "q"
 const FILTERS = ["services", "exits", "nodes"] as const
-const KIND_LABELS: Record<ResultKind, string> = {services: "Service", exits: "Exit", nodes: "Node"}
+const KIND_LABELS = {services: "Service", exits: "Exit", nodes: "Node"} as const
 
 type ResultListProps = PostOptions & {
   results: ReturnType<typeof groupSiteResults>
@@ -101,33 +104,17 @@ function nextSearchUrl(query: string) {
   return `${url.pathname}${url.search}${url.hash}`
 }
 
-function SettingsIcon() {
-  return (
-    <svg aria-hidden="true" className="settings-toggle__icon" fill="none" viewBox="0 0 24 24">
-      <path
-        d="M10.34 3.2h3.32l.42 2.02c.43.14.84.31 1.23.51l1.78-1.05 2.35 2.35-1.05 1.78c.2.39.37.8.51 1.23l2.02.42v3.32l-2.02.42c-.14.43-.31.84-.51 1.23l1.05 1.78-2.35 2.35-1.78-1.05c-.39.2-.8.37-1.23.51l-.42 2.02h-3.32l-.42-2.02a8.13 8.13 0 0 1-1.23-.51l-1.78 1.05-2.35-2.35 1.05-1.78a8.13 8.13 0 0 1-.51-1.23l-2.02-.42v-3.32l2.02-.42c.14-.43.31-.84.51-1.23L4.68 7.03l2.35-2.35 1.78 1.05c.39-.2.8-.37 1.23-.51l.3-2.02ZM12 9.1a2.9 2.9 0 1 0 0 5.8 2.9 2.9 0 0 0 0-5.8Z"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth="1.8"
-      />
-    </svg>
-  )
-}
-
-function BackIcon() {
-  return (
-    <svg aria-hidden="true" className="settings-toggle__icon" fill="none" viewBox="0 0 24 24">
-      <path
-        d="M15 6l-6 6 6 6M9 12h10"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth="1.8"
-      />
-    </svg>
-  )
-}
+// The masthead is decorative and does not chart live relay activity.
+const signalWave = (
+  <svg className="signal-wave" viewBox="0 -12 640 124" preserveAspectRatio="none" aria-hidden="true"
+    fill="none" stroke="currentColor">
+    {Array.from({length: 21}, (_, n) => (
+      <path key={n} d={`M0 50 Q90 ${97 - 4 * n} 160 ${42 + n}
+        C${245 - 2 * n} ${-45 + 7 * n} ${250 + 5 * n} ${162 - 7 * n} ${343 + 4 * n} ${44 + n}
+        S520 ${118 - 6 * n} 640 50`} />
+    ))}
+  </svg>
+)
 
 export default function App({service = directoryService}: AppProps) {
   const [view, setView] = useState<"search" | "settings">("search")
@@ -138,6 +125,7 @@ export default function App({service = directoryService}: AppProps) {
   const [expanded, setExpanded] = useState(false)
   const [savingRelays, setSavingRelays] = useState(false)
   const [flashMessage, setFlashMessage] = useState<FlashMessage | null>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const moreId = useId()
   const moreDescriptionId = useId()
 
@@ -205,10 +193,6 @@ export default function App({service = directoryService}: AppProps) {
     })
   }
 
-  function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-  }
-
   function handleOpenSettings() {
     setExpanded(!!snapshot.expanded)
     setRelayDraft(snapshot.relays.join("\n"))
@@ -254,6 +238,7 @@ export default function App({service = directoryService}: AppProps) {
     }
   }
 
+  const live = snapshot.hydrated ? snapshot.progress?.live : undefined
   const loading = !snapshot.hydrated || snapshot.syncing
   const emptyText = loading
     ? snapshot.status
@@ -263,18 +248,32 @@ export default function App({service = directoryService}: AppProps) {
 
   return (
     <main className={view === "search" ? "app app--search" : "app"}>
-      <button
-        aria-label={view === "settings" ? "Close settings" : "Open settings"}
-        className="settings-toggle"
-        disabled={view === "search" && !snapshot.hydrated}
-        onClick={view === "settings" ? handleCloseSettings : handleOpenSettings}
-        type="button"
-      >
-        {view === "settings" ? <BackIcon /> : <SettingsIcon />}
-      </button>
+      <header className="masthead">
+        <div className="masthead-bar">
+          <p className="brand">fipstr</p>
+          {view === "search" && signalWave}
+          {live !== undefined && view === "search" && (
+            <span className="relay-count" data-live={live > 0}>
+              {live > 0 || !loading ? `${live} live feed${live === 1 ? "" : "s"}` : "Syncing…"}
+            </span>
+          )}
+          <button
+            aria-label={view === "settings" ? "Close settings" : "Open settings"}
+            title={view === "settings" ? "Close settings" : "Open settings"}
+            className="settings-toggle"
+            disabled={view === "search" && !snapshot.hydrated}
+            onClick={view === "settings" ? handleCloseSettings : handleOpenSettings}
+            type="button"
+          >
+            <Icon name={view === "settings" ? "Back" : "Settings"} />
+            <span>{view === "settings" ? "Close settings" : "Settings"}</span>
+          </button>
+        </div>
+        {view === "search" && <SearchField input={searchInput} query={query} onChange={setQuery} />}
+      </header>
       {view === "settings" ? (
         <section className="settings-shell" aria-label={trust ? "Settings" : "Relay settings"}>
-          <h1 className="brand brand--settings">{trust ? "Settings" : "Relay Settings"}</h1>
+          <h1>{trust ? "Settings" : "Relay Settings"}</h1>
           {trust && service.setTrust && (
             <TrustSettings trust={trust} onChange={service.setTrust} />
           )}
@@ -340,44 +339,37 @@ export default function App({service = directoryService}: AppProps) {
         </section>
       ) : (
         <section className="search-shell" aria-label="Search FIPS services, exits and nodes">
-          <p className="brand brand--wordmark">
-            <img alt="" aria-hidden="true" className="brand__mark" src="/fipstr-mark.svg" />
-            <span className="brand__label">fipstr</span>
-            <span className="brand__pill">search</span>
-          </p>
-          <form className="search-form" onSubmit={handleSearchSubmit} role="search">
-            <label className="visually-hidden" htmlFor="node-search">
-              Search FIPS listings
-            </label>
-            <input
-              id="node-search"
-              autoComplete="off"
-              autoFocus
-              className="search-input"
-              spellCheck={false}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search FIPS listings"
-              type="search"
-              value={query}
-            />
-          </form>
-          <div className="filter-row">
+          <div className="toolbar">
             <div aria-label="Filter results" className="result-filters" role="group">
-              <button aria-pressed={!kinds.length} onClick={() => setKinds([])} type="button">All</button>
+              <button aria-pressed={!kinds.length} onClick={() => setKinds([])} type="button">
+                <Icon name="All" /> All
+              </button>
               {FILTERS.map((kind) => (
                 <button aria-pressed={kinds.includes(kind)} key={kind} onClick={() => toggleKind(kind)} type="button">
-                  {KIND_LABELS[kind]}s
+                  <Icon name={KIND_LABELS[kind]} /> {KIND_LABELS[kind]}s
                 </button>
               ))}
             </div>
-            <p aria-live="polite" className="status result-count">
+            {trust && service.setTrust && <TrustControls trust={trust} onChange={service.setTrust} />}
+            <p aria-live="polite" className="result-count">
               {loading && !displayed ? "" : `${displayed} result${displayed === 1 ? "" : "s"}`}
             </p>
           </div>
-          {trust && service.setTrust && <TrustControls trust={trust} onChange={service.setTrust} />}
           {snapshot.error ? <p className="status status--error">{snapshot.error}</p> : null}
           <section className="results" aria-label="Search results">
-            {!displayed && <p className="empty-state">{emptyText}</p>}
+            {!displayed && (
+              <div className="empty-state" aria-live="polite">
+                <Icon name={loading ? "Scan" : "Search"} />
+                <p>{emptyText}</p>
+                {!loading && (trimmedQuery || kinds.length > 0) && (
+                  <button type="button" className="row-button" onClick={() => {
+                    setKinds([])
+                    setQuery("")
+                    searchInput.current?.focus()
+                  }}>Show all listings</button>
+                )}
+              </div>
+            )}
             {visible.length > 0 && (
               <ResultList results={visible} watchPost={service.watchPost} isolated={!!snapshot.isolated} />
             )}
